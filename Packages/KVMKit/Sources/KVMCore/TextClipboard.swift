@@ -31,8 +31,23 @@ public final class TextClipboard {
     /// by `fetchRemoteText` to read the remote clipboard now. Nil when the
     /// remote pushes its changes on its own (VNC).
     @ObservationIgnored public var onFetchRemote: (() -> Void)?
+    /// Set by the backend: the remote clipboard's text now, nil when unknown.
+    /// For MCP scripts; unlike `fetchRemoteText` it bypasses the sync's
+    /// change tracking, so it works whether or not sync is on.
+    @ObservationIgnored public var onReadRemote: (() async throws -> String?)?
+    /// Set by the backend: put text on the remote clipboard, throwing when it
+    /// can't go. For MCP scripts; leaves this Mac's pasteboard alone.
+    @ObservationIgnored public var onWriteRemote: ((String) async throws -> Void)?
 
     public init() {}
+
+    public func readRemote() async throws -> String? {
+        try await onReadRemote?()
+    }
+
+    public func writeRemote(_ text: String) async throws {
+        try await onWriteRemote?(text)
+    }
 
     /// Called by the App-layer sync manager when the local pasteboard text
     /// changes; forwards to the backend's clipboard state machine.
@@ -46,4 +61,10 @@ public final class TextClipboard {
     public func fetchRemoteText() {
         onFetchRemote?()
     }
+}
+
+/// Why `readRemote`/`writeRemote` couldn't.
+public struct ClipboardError: Error, CustomStringConvertible {
+    public let description: String
+    public init(_ description: String) { self.description = description }
 }

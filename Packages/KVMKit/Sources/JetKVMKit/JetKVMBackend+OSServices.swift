@@ -79,19 +79,53 @@ extension JetKVMBackend {
     /// the sender drops copies it never got to, so that text may never
     /// have reached the host, and restoring it would make the next read
     /// see the host's real text as a change and overwrite the pasteboard.
-    func pushGuestClipboard(_ text: String) async {
+    @discardableResult
+    func pushGuestClipboard(_ text: String) async -> String {
         var status = "failed"
         do {
             status = try await guestClipboardSet(text)
         } catch {
-            log.error("guestClipboardSet failed: \(describeRPCError(error), privacy: .public)")
+            status = describeRPCError(error)
+            log.error("guestClipboardSet failed: \(status, privacy: .public)")
         }
         guard status != "ok" else {
             confirmedGuestClipboardText = text
-            return
+            return status
         }
         log.notice("guestClipboardSet: \(status, privacy: .public)")
         if lastGuestClipboardText == text { lastGuestClipboardText = confirmedGuestClipboardText }
+        return status
+    }
+
+    /// The host's clipboard now, for MCP scripts. Leaves the sync's notes
+    /// alone, so a script's read doesn't keep a later sync from bringing that
+    /// text to this Mac.
+    func readGuestClipboard() async throws -> String? {
+        guard textClipboard.isAvailable, videoState?.guestClipboard?.read == true else {
+            throw ClipboardError("the host's OS Services doesn't share its clipboard")
+        }
+        let content: GuestClipboardContent
+        do {
+            content = try await guestClipboardGet()
+        } catch {
+            throw ClipboardError("reading the host's clipboard failed: \(describeRPCError(error))")
+        }
+        guard content.status == "ok" else { throw ClipboardError("the host's clipboard: \(content.status)") }
+        return content.text
+    }
+
+    /// Put text on the host's clipboard for an MCP script, once the host has
+    /// it. Noted like a synced copy, so the sync doesn't bring it to this Mac.
+    func writeGuestClipboard(_ text: String) async throws {
+        guard textClipboard.isAvailable, videoState?.guestClipboard?.write == true else {
+            throw ClipboardError("the host's OS Services doesn't take clipboard text")
+        }
+        guard text.utf8.count <= Self.guestClipboardMaxBytes else {
+            throw ClipboardError("the text is \(text.utf8.count) UTF-8 bytes; OS Services takes at most \(Self.guestClipboardMaxBytes)")
+        }
+        lastGuestClipboardText = text
+        let status = await pushGuestClipboard(text)
+        guard status == "ok" else { throw ClipboardError("the host didn't take the text: \(status)") }
     }
 
     // MARK: - File drop

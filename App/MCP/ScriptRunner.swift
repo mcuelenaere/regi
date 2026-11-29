@@ -605,6 +605,18 @@ final class ScriptRun: @unchecked Sendable {
             get: api(async (id) => handle(Number(id), (await op("terminal_text", { id: Number(id) })).mark)),
           };
 
+          const clipboard = {
+            get: api(async () => {
+              const text = await op("clipboard_get");
+              trace(`clipboard.get: ${text === null ? "unknown" : quote(text)}`);
+              return text;
+            }),
+            set: api(async (text) => {
+              await op("clipboard_set", { text: String(text) });
+              trace(`clipboard.set ${quote(String(text))}`);
+            }),
+          };
+
           const sleep = api(async (ms) => { await native.sleep(Number(ms) || 0); trace(`sleep ${Number(ms) || 0} ms`); });
           const show = (value) => {
             if (typeof value === "string") return value;
@@ -630,7 +642,7 @@ final class ScriptRun: @unchecked Sendable {
           const clear = (id) => { timers.delete(id); };
 
           Object.assign(globalThis, {
-            screen, keys, pointer, terminal, sleep, log,
+            screen, keys, pointer, terminal, clipboard, sleep, log,
             console: { log, info: log, warn: log, error: log, debug: log },
             setTimeout: (fn, ms = 0, ...args) => later(fn, ms, args, false),
             setInterval: (fn, ms = 0, ...args) => later(fn, ms, args, true),

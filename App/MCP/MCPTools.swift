@@ -74,6 +74,7 @@ enum MCPTools {
         case "screenshot": return try await screenshot(a)
         case "run_script": return try await runScript(a, connection: connection)
         case "power": return try await power(a)
+        case "send_files": return try await sendFiles(a)
         default: throw Failure("unknown tool \(name)")
         }
     }
@@ -185,6 +186,8 @@ enum MCPTools {
                 "kind": .string(open.windowID.kind.displayName), "state": .string(describe(session)),
                 "power_actions": .array(session.availablePowerActions.map { .string($0.rawValue) }),
                 "script_running": .bool(MCPHost.shared.scripts[open.id] != nil),
+                "clipboard": .bool(session.textClipboard?.isAvailable == true),
+                "send_files": .bool(session.canDropFiles),
             ]
             if UserDefaults.standard.bool(forKey: MCPHost.terminalsEnabledKey), session.canOpenTerminal || !open.terminals.tabs.isEmpty {
                 entry["terminals"] = .array(open.terminals.tabs.map { tab in
@@ -361,6 +364,69 @@ enum MCPTools {
         return Outcome(content: [textContent("sent \(name) to \(open.id)")], summary: name)
     }
 
+    // MARK: - Files
+
+    /// Files from this Mac into the host's Downloads folder (JetKVM OS
+    /// Services), the same as dropping them on the session window: the user
+    /// sees the progress there and can cancel. Waits for the batch to end.
+    private static func sendFiles(_ a: Args) async throws -> Outcome {
+        let open = try lookup(a)
+        guard open.session.canDropFiles else {
+            throw Failure("\(open.id) takes no files now: that needs a connected JetKVM whose host runs OS Services")
+        }
+        let paths = a.raw["paths"]?.arrayValue?.compactMap(\.stringValue) ?? []
+        guard !paths.isEmpty else { throw Failure("missing paths (files on this Mac)") }
+        let urls = try paths.map { path in
+            let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+            guard let isFile = (try? url.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile else {
+                throw Failure("no file at \(path) on this Mac")
+            }
+            guard isFile else { throw Failure("\(path) isn't a file (folders can't be sent; zip it first)") }
+            guard FileManager.default.isReadableFile(atPath: url.path) else { throw Failure("can't read \(path)") }
+            return url
+        }
+        let session = open.session
+        // A drop already running takes these as its next batch, appended
+        // to its items; otherwise they start a new one.
+        let first = session.fileDrop.flatMap { $0.outcome == nil ? $0.items.count : nil } ?? 0
+        session.dropFiles(urls)
+        guard let items = session.fileDrop?.items, items.count >= first + urls.count else {
+            throw Failure(session.fileDrop?.outcome ?? "the files weren't taken")
+        }
+        let ids = items[first..<(first + urls.count)].map(\.id)
+        let mine = { (session.fileDrop?.items ?? []).filter { ids.contains($0.id) } }
+
+        let timeout = min(max(a.number("timeout_s") ?? 300, 1), 3600)
+        let deadline = Date().addingTimeInterval(timeout)
+        while session.fileDrop?.outcome == nil, Date() < deadline {
+            do {
+                try await Task.sleep(for: .milliseconds(250))
+            } catch {
+                for id in ids { session.cancelFileDrop(item: id) }
+                throw error
+            }
+        }
+        let files: [Value] = mine().map { item in
+            var entry: [String: Value] = ["name": .string(item.name), "size": .int(Int(item.size))]
+            switch item.state {
+            case .pending: entry["state"] = "sending"; entry["sent_bytes"] = .int(Int(item.sentBytes))
+            case .sent: entry["state"] = "sent"
+            case .cancelled: entry["state"] = "cancelled"
+            case .failed(let why): entry["state"] = "failed"; entry["error"] = .string(why)
+            }
+            return .object(entry)
+        }
+        let states = files.compactMap { $0.objectValue?["state"]?.stringValue }
+        let sent = states.filter { $0 == "sent" }.count
+        var reply: [String: Value] = ["files": .array(files)]
+        if session.fileDrop?.outcome == nil {
+            reply["note"] = .string("Still sending after \(Int(timeout)) s; it carries on, with its progress in the session window.")
+        }
+        let failure = states.contains { $0 == "failed" || $0 == "cancelled" } ? "\(sent) of \(urls.count) sent" : nil
+        return Outcome(content: [json(.object(reply))], summary: "\(sent) of \(urls.count) files sent", failure: failure,
+                       failureInContent: true)
+    }
+
     // MARK: - Output
 
     static func textContent(_ string: String) -> Tool.Content {
@@ -410,8 +476,9 @@ enum MCPTools {
             Tool(name: "list_sessions",
                  description: """
                     Open sessions: id, state, framebuffer size (the pixel space every coordinate uses), available power \
-                    actions, the power LED, whether a script is running, and the host terminals open in the session \
-                    (present when run_script's terminal API works there).
+                    actions, the power LED, whether a script is running, whether run_script's clipboard and send_files \
+                    work there, and the host terminals open in the session (present when run_script's terminal API works \
+                    there).
                     """,
                  inputSchema: object([:]), annotations: readOnly),
             Tool(name: "screenshot",
@@ -434,6 +501,19 @@ enum MCPTools {
                                       "timeout_s": property("number", "Stop the script after this long; 60 by default, at most 600."),
                                       "trace": property("boolean", "Return the trace on success too (a failure always has it).")],
                                      required: ["session", "script"])),
+            Tool(name: "send_files",
+                 description: """
+                    Copy files from this Mac into the host's Downloads folder, as if the user dropped them on the session \
+                    window, where they see the progress and can cancel. Needs a JetKVM whose host runs OS Services \
+                    (list_sessions: send_files). Waits for the transfer to finish, then gives each file's state. Files \
+                    only, not folders: zip a folder first.
+                    """,
+                 inputSchema: object(["session": session,
+                                      "paths": ["type": "array", "items": ["type": "string"],
+                                                "description": "Absolute paths of files on this Mac (~ is expanded)."],
+                                      "timeout_s": property("number", "Stop waiting after this long (the transfer carries on); 300 by default, at most 3600.")],
+                                     required: ["session", "paths"]),
+                 annotations: .init(destructiveHint: false)),
             Tool(name: "power",
                  description: """
                     Run one of the session's power actions (list_sessions shows which): powerButtonShort, powerButtonLong \
@@ -471,6 +551,7 @@ enum MCPTools {
         pointer.drag(from, to, { durationMs = 300, button = "left" }?)
         pointer.scroll(dy, dx = 0)                                      // wheel notches at the pointer; dy > 0 scrolls down
         terminal.list(), terminal.open(), terminal.get(id): Terminal     // see Terminals below
+        clipboard.get(): string | null, clipboard.set(text)             // the host's text clipboard; see Clipboard below
         sleep(ms)
         log(...values)
 
@@ -509,6 +590,13 @@ enum MCPTools {
         snapshot(label, { marks: candidates }): each box is drawn tagged with its index in marks, so you can \
         pick one by number next call. Elements are detections, not facts: a few miss, a few are spurious, so \
         keep marks to the candidates (a region or a filter), not the whole screen.
+
+        Clipboard: where list_sessions says clipboard: true (VNC, or a JetKVM whose host runs OS Services), \
+        clipboard.set puts text on the host's clipboard and clipboard.get reads it (null: not known yet; a \
+        VNC server tells Regi only about copies made while connected). This Mac's clipboard is never involved. \
+        To enter text keys.type can't (non-ASCII, a non-US layout, a long block), set it and paste: \
+        await clipboard.set("Grüße"); await keys.press("ctrl+v") (cmd+v on a Mac host). Text-only; a VNC server \
+        without the Extended Clipboard takes Latin-1 only, a JetKVM at most 64 KB.
 
         Terminals: where list_sessions has a terminals list (a JetKVM whose host runs OS Services, and the \
         user allowed it), a script can use real shells on the host, as its logged-in desktop user. They are \
