@@ -85,14 +85,17 @@ struct TerminalBar: View {
                     TerminalTab(tab: tab, selected: terminals.selected == tab.id, panelVisible: terminals.isVisible,
                                 tap: { terminals.tap(tab) }, close: { terminals.close(tab) })
                 }
+                let atLimit = terminals.tabs.filter { $0.ended == nil }.count >= HostTerminals.limit
                 Button {
                     Task { _ = try? await terminals.open(by: .you) }
                 } label: {
                     Image(systemName: "plus").padding(.horizontal, 4).contentShape(Rectangle())
                 }
                 .buttonStyle(.borderless)
-                .disabled(!terminals.canOpen || terminals.tabs.filter { $0.ended == nil }.count >= HostTerminals.limit)
-                .help("New shell on the host")
+                .disabled(atLimit || !terminals.canOpen)
+                // The bar is grey already: disabled needs to look it.
+                .opacity(atLimit || !terminals.canOpen ? 0.35 : 1)
+                .help(atLimit ? "The host runs at most \(HostTerminals.limit) shells; close one first" : "New shell on the host")
             }
         }
         .foregroundStyle(.secondary)
