@@ -71,8 +71,27 @@ enum ScriptOps {
         case "drag": return try await drag(a, open)
         case "scroll": return try await scroll(a, session)
         case let name where name.hasPrefix("terminal_"): return try await terminal(name, a, open)
+        case "clipboard_get", "clipboard_set": return try await clipboard(name, a, open)
         default: throw Failure("unknown operation \(name)")
         }
+    }
+
+    // MARK: - Clipboard
+
+    /// The host's text clipboard (VNC, or a JetKVM whose host runs OS
+    /// Services), apart from the clipboard sync: this Mac's pasteboard is
+    /// neither read nor written.
+    private static func clipboard(_ name: String, _ a: MCPTools.Args, _ open: MCPHost.OpenSession) async throws -> (Value, String?) {
+        guard let clipboard = open.session.textClipboard, clipboard.isAvailable else {
+            throw Failure("\(open.id) has no clipboard now: that needs a connected VNC server, or a JetKVM whose host runs OS Services")
+        }
+        if name == "clipboard_get" {
+            let text = try await clipboard.readRemote()
+            return (text.map(Value.string) ?? .null, text.map { "read \($0.count) characters" } ?? "read: unknown")
+        }
+        guard let text = a.string("text") else { throw Failure("missing text") }
+        try await clipboard.writeRemote(text)
+        return (.object([:]), String(text.prefix(200)))
     }
 
     // MARK: - Host terminals

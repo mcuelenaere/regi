@@ -199,6 +199,8 @@ public final class JetKVMBackend: KVMBackend {
         textClipboard.supportsUTF8 = true
         textClipboard.onLocalText = { [weak self] text in self?.setGuestClipboard(text) }
         textClipboard.onFetchRemote = { [weak self] in self?.fetchGuestClipboard() }
+        textClipboard.onReadRemote = { [weak self] in try await self?.readGuestClipboard() }
+        textClipboard.onWriteRemote = { [weak self] text in try await self?.writeGuestClipboard(text) }
     }
 
     // MARK: - Public API

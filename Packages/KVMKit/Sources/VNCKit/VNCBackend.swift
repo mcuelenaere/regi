@@ -50,6 +50,9 @@ public final class VNCBackend: KVMBackend {
     private var serverSupportsExtendedClipboard = false
     private var sentExtendedClipboardCaps = false
     private var localClipboardText: String?
+    /// The server's clipboard as last sent or received this connection, for
+    /// MCP scripts: the server pushes every change, so this stays current.
+    private var remoteClipboardText: String?
 
     // Converts decoded BGRA frames to CVPixelBuffers off the main actor and
     // hands them straight to the view's layer — no WebRTC pipeline.
@@ -114,6 +117,8 @@ public final class VNCBackend: KVMBackend {
         textClipboard.onLocalText = { [weak self] text in
             self?.localClipboardChanged(text)
         }
+        textClipboard.onReadRemote = { [weak self] in self?.remoteClipboardText }
+        textClipboard.onWriteRemote = { [weak self] text in try self?.writeRemoteClipboard(text) }
     }
 
     // MARK: - Lifecycle
@@ -275,6 +280,7 @@ public final class VNCBackend: KVMBackend {
         useExtendedKeyEvents = false
         textClipboard.isAvailable = false
         textClipboard.supportsUTF8 = false
+        remoteClipboardText = nil
         serverSupportsExtendedClipboard = false
         sentExtendedClipboardCaps = false
         xvpAvailable = false
@@ -340,6 +346,7 @@ public final class VNCBackend: KVMBackend {
     private func handleInboundClipboard(_ inbound: VNCInboundClipboard) {
         switch inbound {
         case .classicText(let text):
+            remoteClipboardText = text
             textClipboard.onRemoteText?(text)
         case .extended(let message):
             handleExtendedClipboard(message)
@@ -367,7 +374,10 @@ public final class VNCBackend: KVMBackend {
                 sendExtendedClipboard(VNCExtendedClipboard.encodeRequestText())
             }
         case .provide(let text):
-            if let text { textClipboard.onRemoteText?(text) }
+            if let text {
+                remoteClipboardText = text
+                textClipboard.onRemoteText?(text)
+            }
         }
     }
 
@@ -382,6 +392,19 @@ public final class VNCBackend: KVMBackend {
             // Classic fallback: ship the Latin-1 text immediately.
             enqueue(RFBProtocol.clientCutText(latin1: text))
         }
+    }
+
+    /// An MCP script's text for the server's clipboard. Sent like a local
+    /// copy: the server's clipboard then holds it either way.
+    private func writeRemoteClipboard(_ text: String) throws {
+        guard textClipboard.isAvailable, case .connected = state else {
+            throw ClipboardError("not connected")
+        }
+        guard textClipboard.supportsUTF8 || text.unicodeScalars.allSatisfy({ $0.value <= 0xFF }) else {
+            throw ClipboardError("this VNC server takes Latin-1 text only (no Extended Clipboard), and the text has other characters")
+        }
+        localClipboardChanged(text)
+        remoteClipboardText = text
     }
 
     private func sendExtendedClipboard(_ payload: Data) {
