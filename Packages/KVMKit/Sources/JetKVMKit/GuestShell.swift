@@ -106,6 +106,7 @@ extension JetKVMBackend {
         // Wide, so `ps` and friends don't cut lines at 80 columns.
         _ = await channel.send(Data(#"{"rows":50,"cols":250}"#.utf8), isBinary: false, highWaterMark: 64 << 10)
         var printed = Data()
+        let endMarker = Data("__REGI_\(command.id)_E_".utf8)
         var typed = false
         // Typed once the shell has printed something (its prompt): a shell
         // still starting up may throw typeahead away.
@@ -122,7 +123,11 @@ extension JetKVMBackend {
                 typeAnyway.cancel()
                 _ = await channel.send(Data(command.line.utf8), isBinary: true, highWaterMark: 64 << 10)
             }
-            if let result = command.result(in: String(decoding: printed, as: UTF8.self)) { return result }
+            // Parse only once the end marker's bytes are in, rather than
+            // cleaning the whole output again for every chunk.
+            let tail = max(0, printed.count - chunk.count - endMarker.count)
+            if printed[printed.startIndex + tail..<printed.endIndex].range(of: endMarker) != nil,
+               let result = command.result(in: String(decoding: printed, as: UTF8.self)) { return result }
             if printed.count > Self.guestShellMaxOutput {
                 throw GuestShellError("the command printed more than \(Self.guestShellMaxOutput >> 20) MiB",
                                       output: partial(printed, command))
