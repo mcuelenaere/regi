@@ -266,12 +266,41 @@ final class KVMVideoView: NSView {
     override func rightMouseDragged(with event: NSEvent) { sendPointer(event: event, motion: true) }
     override func otherMouseDragged(with event: NSEvent) { sendPointer(event: event, motion: true) }
 
-    override func mouseDown(with event: NSEvent) { sendPointer(event: event, motion: false) }
+    override func mouseDown(with event: NSEvent) { takeFocus(); sendPointer(event: event, motion: false) }
     override func mouseUp(with event: NSEvent) { sendPointer(event: event, motion: false) }
-    override func rightMouseDown(with event: NSEvent) { sendPointer(event: event, motion: false) }
+    override func rightMouseDown(with event: NSEvent) { takeFocus(); sendPointer(event: event, motion: false) }
     override func rightMouseUp(with event: NSEvent) { sendPointer(event: event, motion: false) }
-    override func otherMouseDown(with event: NSEvent) { sendPointer(event: event, motion: false) }
+    override func otherMouseDown(with event: NSEvent) { takeFocus(); sendPointer(event: event, motion: false) }
     override func otherMouseUp(with event: NSEvent) { sendPointer(event: event, motion: false) }
+
+    /// A click on the host takes the keyboard back from whatever else in
+    /// the window had it (a terminal of the panel under the video).
+    private func takeFocus() {
+        if let window, window.firstResponder !== self { window.makeFirstResponder(self) }
+    }
+
+    /// The window sends `mouseMoved` to its first responder only, not to
+    /// the view under the pointer. While something else has focus (a
+    /// terminal), this monitor hands moves over the video to us, so the
+    /// host pointer still follows. With focus, the normal delivery does it.
+    private var moveMonitor: Any?
+
+    private func watchMovesWithoutFocus(in window: NSWindow?) {
+        if let moveMonitor { NSEvent.removeMonitor(moveMonitor) }
+        moveMonitor = nil
+        guard let window else { return }
+        moveMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { [weak self, weak window] event in
+            guard let self, let window, event.window === window, window.firstResponder !== self,
+                  bounds.contains(convert(event.locationInWindow, from: nil)) else { return event }
+            sendPointer(event: event, motion: true)
+            return event
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        watchMovesWithoutFocus(in: newWindow)
+    }
 
     override func scrollWheel(with event: NSEvent) {
         // The backends take the physical wheel's motion in USB HID terms
