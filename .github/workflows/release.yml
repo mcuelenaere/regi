@@ -147,6 +147,17 @@ jobs:
             exit 1
           fi
 
+      # Xcode only runs a downloaded package's build plugin once it's trusted.
+      # This is the record Xcode writes on "Trust & Enable": SwiftTerm's
+      # SwiftTermBuildInfoPlugin at the pinned commit, nothing else. Bumping
+      # SwiftTerm changes the commit, and the build stops at "Validate
+      # plug-in" until the file is updated (trust it in Xcode, copy
+      # ~/Library/org.swift.swiftpm/security/plugins.json over it).
+      - name: Trust SwiftTerm's build plugin
+        run: |
+          mkdir -p ~/Library/org.swift.swiftpm/security
+          cp .github/swiftpm-trusted-plugins.json ~/Library/org.swift.swiftpm/security/plugins.json
+
       # Signing settings (Developer ID, team, hardened runtime) come
       # from project.yml, the same as local builds.
       - name: Archive
@@ -159,7 +170,6 @@ jobs:
             -configuration Release \
             -destination 'platform=macOS' \
             -archivePath build/Regi.xcarchive \
-            -skipPackagePluginValidation \
             MARKETING_VERSION="${{ steps.version.outputs.version }}" \
             CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             archive

@@ -66,6 +66,17 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-spm-
 
+      # Xcode only runs a downloaded package's build plugin once it's trusted.
+      # This is the record Xcode writes on "Trust & Enable": SwiftTerm's
+      # SwiftTermBuildInfoPlugin at the pinned commit, nothing else. Bumping
+      # SwiftTerm changes the commit, and the build stops at "Validate
+      # plug-in" until the file is updated (trust it in Xcode, copy
+      # ~/Library/org.swift.swiftpm/security/plugins.json over it).
+      - name: Trust SwiftTerm's build plugin
+        run: |
+          mkdir -p ~/Library/org.swift.swiftpm/security
+          cp .github/swiftpm-trusted-plugins.json ~/Library/org.swift.swiftpm/security/plugins.json
+
       # CODE_SIGNING_ALLOWED=NO disables both signing and provisioning
       # so we can build without a Developer ID on the runner. The
       # output app won't be runnable on Gatekeeper-enforced systems,
@@ -78,7 +89,6 @@ jobs:
             -scheme Regi \
             -configuration Debug \
             -destination 'platform=macOS' \
-            -skipPackagePluginValidation \
             CODE_SIGNING_ALLOWED=NO \
             build
 
