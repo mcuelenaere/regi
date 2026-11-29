@@ -153,7 +153,9 @@ enum MCPTools {
            open.session.videoRenderer?.latestFrame() == nil, (open.session.videoState?.error ?? "").isEmpty {
             state = "connected, no video frame yet"
         }
-        return Outcome(content: [json(["session": .string(open.id), "state": .string(state)])], summary: state)
+        var entry = sessionEntry(open)
+        entry["state"] = .string(state)
+        return Outcome(content: [json(.object(entry))], summary: state)
     }
 
     /// Connected with video (or a reported reason there is none), or stopped
@@ -179,31 +181,34 @@ enum MCPTools {
     }
 
     private static func listSessions() -> Outcome {
-        let sessions: [Value] = MCPHost.shared.sessions.values.sorted { $0.id < $1.id }.map { open in
-            let session = open.session
-            var entry: [String: Value] = [
-                "id": .string(open.id), "name": .string(open.windowID.displayName),
-                "kind": .string(open.windowID.kind.displayName), "state": .string(describe(session)),
-                "power_actions": .array(session.availablePowerActions.map { .string($0.rawValue) }),
-                "script_running": .bool(MCPHost.shared.scripts[open.id] != nil),
-                "clipboard": .bool(session.textClipboard?.isAvailable == true),
-                "send_files": .bool(session.canDropFiles),
-            ]
-            if UserDefaults.standard.bool(forKey: MCPHost.terminalsEnabledKey), session.canOpenTerminal || !open.terminals.tabs.isEmpty {
-                entry["terminals"] = .array(open.terminals.tabs.map { tab in
-                    var item: [String: Value] = ["id": .int(tab.id), "title": .string(tab.title),
-                                                 "opened_by": .string(tab.opener.rawValue)]
-                    if let ended = tab.ended { item["ended"] = .string(ended) }
-                    return .object(item)
-                })
-            }
-            if let size = ScreenReader.size(of: session) {
-                entry["framebuffer"] = ["width": .int(size.width), "height": .int(size.height)]
-            }
-            if let led = session.powerIndicator { entry["power_led"] = .bool(led) }
-            return .object(entry)
-        }
+        let sessions: [Value] = MCPHost.shared.sessions.values.sorted { $0.id < $1.id }.map { .object(sessionEntry($0)) }
         return Outcome(content: [json(.array(sessions))], summary: "\(sessions.count) sessions")
+    }
+
+    /// One session as list_sessions and open_session describe it.
+    private static func sessionEntry(_ open: MCPHost.OpenSession) -> [String: Value] {
+        let session = open.session
+        var entry: [String: Value] = [
+            "id": .string(open.id), "name": .string(open.windowID.displayName),
+            "kind": .string(open.windowID.kind.displayName), "state": .string(describe(session)),
+            "power_actions": .array(session.availablePowerActions.map { .string($0.rawValue) }),
+            "script_running": .bool(MCPHost.shared.scripts[open.id] != nil),
+            "clipboard": .bool(session.textClipboard?.isAvailable == true),
+            "send_files": .bool(session.canDropFiles),
+        ]
+        if UserDefaults.standard.bool(forKey: MCPHost.terminalsEnabledKey), session.canOpenTerminal || !open.terminals.tabs.isEmpty {
+            entry["terminals"] = .array(open.terminals.tabs.map { tab in
+                var item: [String: Value] = ["id": .int(tab.id), "title": .string(tab.title),
+                                             "opened_by": .string(tab.opener.rawValue)]
+                if let ended = tab.ended { item["ended"] = .string(ended) }
+                return .object(item)
+            })
+        }
+        if let size = ScreenReader.size(of: session) {
+            entry["framebuffer"] = ["width": .int(size.width), "height": .int(size.height)]
+        }
+        if let led = session.powerIndicator { entry["power_led"] = .bool(led) }
+        return entry
     }
 
     static func lookup(_ a: Args) throws -> MCPHost.OpenSession {
@@ -463,8 +468,9 @@ enum MCPTools {
             Tool(name: "open_session",
                  description: """
                     Open a saved host in a Regi window and connect; the user sees the window. Waits up to 15 s for the \
-                    connection to settle, then returns the session id and state. If the state says Regi is waiting for a \
-                    password or a certificate decision, the user has to answer in that window: check back with list_sessions.
+                    connection to settle, then returns the session as list_sessions describes it (id, state, framebuffer \
+                    size, …). If the state says Regi is waiting for a password or a certificate decision, the user has to \
+                    answer in that window: check back with list_sessions.
                     """,
                  inputSchema: object(["host": property("string", "A host id from list_hosts (host:port), or the host's name.")],
                                      required: ["host"]),
@@ -478,7 +484,9 @@ enum MCPTools {
                     Open sessions: id, state, framebuffer size (the pixel space every coordinate uses), available power \
                     actions, the power LED, whether a script is running, whether run_script's clipboard and send_files \
                     work there, and the host terminals open in the session (present when run_script's terminal API works \
-                    there).
+                    there). power_led is the target's power LED as the device's ATX power integration reads it, absent \
+                    while that integration isn't answering. It only means something when an ATX board is wired to the \
+                    target's front panel: without one (a Mac has no such header) it can read false on a running machine.
                     """,
                  inputSchema: object([:]), annotations: readOnly),
             Tool(name: "screenshot",
@@ -505,8 +513,9 @@ enum MCPTools {
                  description: """
                     Copy files from this Mac into the host's Downloads folder, as if the user dropped them on the session \
                     window, where they see the progress and can cancel. Needs a JetKVM whose host runs OS Services \
-                    (list_sessions: send_files). Waits for the transfer to finish, then gives each file's state. Files \
-                    only, not folders: zip a folder first.
+                    (list_sessions: send_files). Waits for the transfer to finish, then gives each file's state: sent, \
+                    failed (with an error), cancelled (by the user), or sending (with sent_bytes) if timeout_s ran out \
+                    first. Files only, not folders: zip a folder first.
                     """,
                  inputSchema: object(["session": session,
                                       "paths": ["type": "array", "items": ["type": "string"],
@@ -538,7 +547,7 @@ enum MCPTools {
         type Element = Line                                          // a detected control; text is "" for an icon
         type Target = string | RegExp | Line | Element | { x, y }
         screen.size(): { width, height }
-        screen.text(region?: { x, y, width, height }): Line[]        // on-device OCR, top to bottom
+        screen.text(region?: { x, y, width, height }): Line[]        // on-device OCR, top to bottom, left to right within a row
         screen.find(what: string | RegExp, region?): Line[]
         screen.elements(region?): Element[]                          // buttons, icons, fields, rows, with the text inside each; region keeps those centred in it
         screen.waitForText(what, { timeoutS = 30, gone = false, region }?): Line | null
@@ -560,7 +569,8 @@ enum MCPTools {
         throws, listing the screen's text (with positions when several match), so pick one and pass it or {x, y}. \
         waitForText throws on timeout, with the visible text; gone: true waits for the text to disappear. Text \
         is matched anywhere on screen, address-bar suggestions and tab titles included: pass a region to wait for \
-        the page's own text.
+        the page's own text. A region also reads small text far better: a 12 pt line that full-screen OCR \
+        garbles often reads exactly in a region a little larger than the line.
 
         Timing: keys typed while a page or window is still opening are lost. After anything that navigates or \
         opens something, wait for text that only the new content shows (in a region), or for \
@@ -574,7 +584,9 @@ enum MCPTools {
         "space" moves a page. Hovering: the pointer stays where it clicked, so tooltips and link previews can \
         cover what you read next; pointer.move it out of the way first.
 
-        Keys: \(KeyNames.accepted) keys.type sends printable ASCII, newline (Enter) and tab as US-layout keystrokes.
+        Keys: \(KeyNames.accepted) keys.type sends printable ASCII, newline (Enter) and tab as US-layout keystrokes. \
+        They are keystrokes, so the host's autocorrect, smart quotes and autocomplete apply ("regi" can arrive as \
+        "regional"): when the text must arrive exactly, paste it (see Clipboard).
 
         Seeing: screen.snapshot shows you what OCR can't read (icons, layout, colours). Image tokens grow with \
         pixels, so pass a region when you know where to look; it is cropped at full resolution, then scaled to \
@@ -592,8 +604,9 @@ enum MCPTools {
         keep marks to the candidates (a region or a filter), not the whole screen.
 
         Clipboard: where list_sessions says clipboard: true (VNC, or a JetKVM whose host runs OS Services), \
-        clipboard.set puts text on the host's clipboard and clipboard.get reads it (null: not known yet; a \
-        VNC server tells Regi only about copies made while connected). This Mac's clipboard is never involved. \
+        clipboard.set puts text on the host's clipboard and clipboard.get reads it: a JetKVM asks the host \
+        each time; a VNC server tells Regi only about copies made while connected, so there it is the last one \
+        reported (null: none yet). This Mac's clipboard is never involved. \
         To enter text keys.type can't (non-ASCII, a non-US layout, a long block), set it and paste: \
         await clipboard.set("Grüße"); await keys.press("ctrl+v") (cmd+v on a Mac host). Text-only; a VNC server \
         without the Extended Clipboard takes Latin-1 only, a JetKVM at most 64 KB.
@@ -602,7 +615,8 @@ enum MCPTools {
         user allowed it), a script can use real shells on the host, as its logged-in desktop user. They are \
         the tabs in the session window's status bar, shown in the terminal panel above it: the user sees them \
         and may have opened some (opened_by: "you"). terminal.open() adds a tab and shows the panel (the host \
-        allows 4); the user may hide the panel again, which keeps the shells running. A terminal stays open across \
+        allows 4); the user may hide the panel again, which keeps the shells running. Ids are numbers, counting \
+        up per session window and never reused; closing the last terminal also closes the panel. A terminal stays open across \
         run_script calls until it is closed, so a long job can be checked on later with terminal.get(id). \
         The screen is a real terminal emulator's, so pagers, prompts, progress bars, full-screen programs and \
         any shell (zsh, bash, fish, PowerShell) work as they would for a person.

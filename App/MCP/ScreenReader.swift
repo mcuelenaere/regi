@@ -105,7 +105,22 @@ enum ScreenReader {
         where !kept.contains(where: { overlaps($0.box, line.box) }) {
             kept.append(line)
         }
-        return kept.sorted { ($0.box.minY, $0.box.minX) < ($1.box.minY, $1.box.minX) }
+        return readingOrder(kept)
+    }
+
+    /// Top to bottom, and left to right within a row. Words on one row differ
+    /// in minY by a pixel or two, so a line whose vertical centre falls inside
+    /// the row's first line joins that row instead of sorting by y alone.
+    nonisolated static func readingOrder(_ lines: [Line]) -> [Line] {
+        var rows: [[Line]] = []
+        for line in lines.sorted(by: { $0.box.minY < $1.box.minY }) {
+            if let first = rows.last?.first, (first.box.minY...first.box.maxY).contains(line.box.midY) {
+                rows[rows.count - 1].append(line)
+            } else {
+                rows.append([line])
+            }
+        }
+        return rows.flatMap { $0.sorted { $0.box.minX < $1.box.minX } }
     }
 
     nonisolated private static func recognize(_ image: CGImage, level: VNRequestTextRecognitionLevel) throws -> [Line] {
