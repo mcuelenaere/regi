@@ -319,7 +319,7 @@ struct KVMWindowView: View {
     var body: some View {
         // No StatusStrip in here — it lives in KVMSessionWindow's
         // outer VStack so it stays visible during the
-        // ConnectionStatusView overlay's "Receiving video stream…"
+        // ConnectionStatusView overlay's "Waiting for video from the device…"
         // phase. The overlay only covers the video area then.
         ZStack {
             Color.black.ignoresSafeArea()

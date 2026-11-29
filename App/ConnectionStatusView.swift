@@ -111,7 +111,7 @@ struct ConnectionStatusView: View {
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } else if isAwaitingVideo {
-                Text("Receiving video stream…")
+                Text("Waiting for video from the device…")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } else if let trustOverrideReason {

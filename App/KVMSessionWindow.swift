@@ -45,7 +45,7 @@ struct KVMSessionWindow: View {
     var body: some View {
         // VStack(ZStack(KVM + overlay), StatusStrip): the StatusStrip
         // sits BELOW the overlay-stacked region so it remains visible
-        // during the ConnectionStatusView "Receiving video stream…"
+        // during the ConnectionStatusView "Waiting for video from the device…"
         // phase. The overlay only covers the video area, not the
         // status bar — gives the user FPS/RTT/etc. as soon as they're
         // available.
