@@ -28,7 +28,7 @@ packages:
   # same pin as Packages/KVMKit, which reads its text headlessly.
   SwiftTerm:
     url: https://github.com/migueldeicaza/SwiftTerm
-    exactVersion: 1.99.3
+    exactVersion: 1.99.4
 
 settingGroups:
   macApp:
