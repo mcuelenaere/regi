@@ -56,6 +56,8 @@ public final class Session {
     public var rpcReady: Bool { jetKVM?.rpcReady ?? false }
     public var videoState: VideoState? { jetKVM?.videoState }
     public var usbState: String? { jetKVM?.usbState }
+    /// The JetKVM's firmware version, from signaling.
+    public var firmwareVersion: String? { jetKVM?.deviceMetadata?.deviceVersion }
     public var streamQualityFactor: Double? { jetKVM?.streamQualityFactor }
     public var failsafe: FailsafeModeNotification? { jetKVM?.failsafe }
     public var canWakeHost: Bool {

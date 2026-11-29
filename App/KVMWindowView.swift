@@ -7,6 +7,9 @@ struct KVMWindowView: View {
     /// The session window is full screen: the toolbar is hidden, so its
     /// controls move to `fullscreenControls`.
     let isFullscreen: Bool
+    /// The Stats popover. Owned by the session window: in a window it hangs
+    /// off the status strip's readout, in full screen off the controls bar.
+    @Binding var showStats: Bool
     @Environment(Session.self) private var session
     @Environment(HostTerminals.self) private var terminals
     @State private var capturer = KeyboardCapturer()
@@ -15,7 +18,6 @@ struct KVMWindowView: View {
     @State private var keyboardMonitor: Any?
     @State private var resignObserver: NSObjectProtocol?
     @State private var showControls = false
-    @State private var showStats = false
     @State private var fullscreenBarOpen = false
     /// Full screen only: the pointer is within `handleRevealZone` of the top
     /// edge, which is when the handle for the session controls shows.
@@ -234,7 +236,6 @@ struct KVMWindowView: View {
         } label: {
             Label("Stats", systemImage: "chart.line.uptrend.xyaxis")
         }
-        .accessibilityIdentifier(AXIdentifiers.sessionStatsButton)
         .popover(isPresented: $showStats, arrowEdge: .top) {
             StatsPanel()
                 .environment(session)
@@ -246,9 +247,9 @@ struct KVMWindowView: View {
         Button {
             terminals.toggle()
         } label: {
-            Label(terminals.isShown ? "Hide Terminal" : "Terminal", systemImage: "apple.terminal")
+            Label(terminals.isVisible ? "Hide Terminal" : "Terminal", systemImage: "apple.terminal")
         }
-        .help(terminals.isShown ? "Hide the host terminal and end its shells (⌘T)" : "Open a shell on the host (⌘T)")
+        .help(terminals.isVisible ? "Hide the terminal; its shells keep running (⌘T)" : "Show the host terminal (⌘T)")
     }
 
     /// Full screen hides the menu bar and toolbar outright, so touching the
@@ -283,7 +284,7 @@ struct KVMWindowView: View {
                     if !MCPHost.shared.connections.isEmpty { MCPAgentMenu() }
                     captureMenu
                     if hasControlCapabilities { controlsButton }
-                    if terminals.canOpen || terminals.isShown { terminalButton }
+                    if terminals.canOpen || !terminals.tabs.isEmpty { terminalButton }
                     statsButton
                     Divider().frame(height: 18)
                     Button {
@@ -408,13 +409,11 @@ struct KVMWindowView: View {
                     ToolbarItem(placement: .primaryAction) { MCPAgentMenu() }
                 }
                 ToolbarItem(placement: .primaryAction) { captureMenu }
+                // What acts on the host. What you watch (stats, the
+                // terminal panel) is in the status strip under it.
                 if hasControlCapabilities {
                     ToolbarItem(placement: .primaryAction) { controlsButton }
                 }
-                if terminals.canOpen || terminals.isShown {
-                    ToolbarItem(placement: .primaryAction) { terminalButton }
-                }
-                ToolbarItem(placement: .primaryAction) { statsButton }
             }
         }
         .overlay(alignment: .top) {
@@ -436,8 +435,8 @@ struct KVMWindowView: View {
             canShowControls: hasControlCapabilities && controlsReady,
             toggleControls: { showControls.toggle() },
             toggleStats: { showStats.toggle() },
-            canToggleTerminal: terminals.canOpen,
-            terminalShown: terminals.isShown,
+            canToggleTerminal: terminals.canOpen || !terminals.tabs.isEmpty,
+            terminalShown: terminals.isVisible,
             toggleTerminal: { terminals.toggle() }
         ))
         .onAppear {

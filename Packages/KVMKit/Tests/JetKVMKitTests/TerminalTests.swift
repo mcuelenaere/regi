@@ -103,3 +103,26 @@ final class TerminalTextTests: XCTestCase {
         XCTAssertNil(GuestTerminal.reason(in: "{\"rows\":1}"))
     }
 }
+
+final class VideoStateOSServicesTests: XCTestCase {
+    /// As `os_services.go` sends it, with members Regi doesn't read.
+    func testDecodesTheOSServicesStatus() throws {
+        let json = #"""
+        {"ready":true,"streaming":1,"width":1920,"height":1080,"fps":60,"source":"physical",
+         "osServices":{"enabled":true,"sender":{"version":"0.4.2","displays":["Built-in"]},"connected":true,
+                       "video":false,"videoRegistered":false,"clipboard":true,"approvalPending":false,"fingerprint":"AB:CD"},
+         "guestTerminal":true}
+        """#
+        let state = try JSONDecoder().decode(VideoState.self, from: Data(json.utf8))
+        XCTAssertEqual(state.source, "physical")
+        XCTAssertEqual(state.osServices?.connected, true)
+        XCTAssertEqual(state.osServices?.sender?.version, "0.4.2")
+    }
+
+    func testAPartialStatusStillDecodes() throws {
+        let json = #"{"ready":true,"streaming":1,"width":1,"height":1,"fps":1,"osServices":{"enabled":true}}"#
+        let state = try JSONDecoder().decode(VideoState.self, from: Data(json.utf8))
+        XCTAssertEqual(state.osServices?.enabled, true)
+        XCTAssertNil(state.osServices?.connected)
+    }
+}

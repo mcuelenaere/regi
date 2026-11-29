@@ -47,9 +47,11 @@ over TCP for standalone VNC servers.
 - **Pointer lock.** An optional mode for FPS / CAD work that pins the cursor
   and sends raw relative motion, so the host cursor doesn't walk away from
   yours on multi-monitor hosts.
-- **Host terminal** *(JetKVM)*. With OS Services on the host, ⌘T opens a
-  panel under the video with up to four shells on the host, as its logged-in
-  user, like the JetKVM web UI's terminal. Hiding the panel ends them.
+- **Host terminal** *(JetKVM)*. With OS Services on the host, ⌘T (or
+  Terminal in the status bar) opens a panel under the video with up to four
+  shells on the host, as its logged-in user, like the JetKVM web UI's
+  terminal. Their tabs sit in the status bar: click the one showing to hide
+  the panel (the shells keep running), and a tab's × ends its shell.
 - **Clipboard and file transfer** *(JetKVM)*. With OS Services firmware,
   text syncs both ways and files dropped onto the video land in the host's
   Downloads folder, each with its own cancel button.
@@ -57,7 +59,7 @@ over TCP for standalone VNC servers.
   minimised or fully covered for a second, video pauses: the device stops encoding
   (JetKVM) or Regi stops requesting framebuffer updates (VNC). It resumes
   instantly when the window is back.
-- **Connection stats** (⌘I). Round-trip time, jitter, packet loss, FPS, decode
+- **Connection stats** (⌘I, or click the readout in the status bar). Round-trip time, jitter, packet loss, FPS, decode
   time, input latency and playback delay with history graphs, plus traffic in
   both directions split by category.
 - **In-app TLS trust prompt.** JetKVM and PiKVM ship self-signed certificates.
