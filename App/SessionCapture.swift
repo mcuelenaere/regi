@@ -107,7 +107,7 @@ struct CaptureIndicator: View {
                     }
                     .padding(.horizontal, 10).padding(.vertical, 5)
                     .background(.regularMaterial, in: Capsule())
-                    .help("Recording to the Desktop. Stop with Option-Command-R.")
+                    .help("Recording to the Desktop. Stop with ⌥⌘R.")
                 }
             }
         }

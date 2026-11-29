@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import CoreMedia
 import KVMCore
 import WebRTC
 
@@ -25,6 +26,10 @@ final class TappingDecoderFactory: NSObject, RTCVideoDecoderFactory {
 private final class TappingDecoder: NSObject, RTCVideoDecoder {
     private let inner: any RTCVideoDecoder
     private let tap: EncodedVideoTap
+    /// The 32-bit RTP timestamp, unwrapped: the last one seen and the
+    /// running 64-bit total. Only the decode thread touches these.
+    private var lastRTP: UInt32?
+    private var rtpTime: Int64 = 0
 
     /// libwebrtc's `WEBRTC_VIDEO_CODEC_OK_REQUEST_KEYFRAME`: the frame decoded
     /// fine, and the receiver should ask the sender for a keyframe (a PLI).
@@ -42,7 +47,10 @@ private final class TappingDecoder: NSObject, RTCVideoDecoder {
 
     func decode(_ encodedImage: RTCEncodedImage, missingFrames: Bool,
                 codecSpecificInfo info: (any RTCCodecSpecificInfo)?, renderTimeMs: Int64) -> Int {
-        tap.deliver(encodedImage.buffer)
+        let rtp = encodedImage.timeStamp
+        if let lastRTP { rtpTime += Int64(Int32(bitPattern: rtp &- lastRTP)) }
+        lastRTP = rtp
+        tap.deliver(encodedImage.buffer, time: CMTime(value: rtpTime, timescale: 90_000))
         let result = inner.decode(encodedImage, missingFrames: missingFrames,
                                   codecSpecificInfo: info, renderTimeMs: renderTimeMs)
         return result == 0 && tap.takeKeyframeRequest() ? Self.okRequestKeyframe : result

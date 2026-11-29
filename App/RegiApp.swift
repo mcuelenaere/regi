@@ -271,9 +271,11 @@ struct RegiCommands: Commands {
                     .keyboardShortcut("i", modifiers: .command)
                 Divider()
                 // ⌥⌘ rather than ⌘S/⌘R: without keyboard lock, a menu
-                // shortcut is a key the host never gets.
+                // shortcut is a key the host never gets. Not ⌥⌘S: once a
+                // session window has had focus, its menu item loses that
+                // key equivalent (cause unknown; ⌥⌘4 and ⇧⌥⌘S survive).
                 Button("Save Screenshot", action: sessionActions.saveScreenshot)
-                    .keyboardShortcut("s", modifiers: [.command, .option])
+                    .keyboardShortcut("4", modifiers: [.command, .option])
                 Button(sessionActions.isRecording ? "Stop Recording" : "Start Recording",
                        action: sessionActions.toggleRecording)
                     .keyboardShortcut("r", modifiers: [.command, .option])

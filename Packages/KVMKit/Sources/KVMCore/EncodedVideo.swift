@@ -8,7 +8,8 @@ import OSLog
 private let log = Logger(subsystem: "app.regi.mac", category: "recording")
 
 /// The compressed H.264 stream of a video pipeline, before decode: each
-/// `deliver` is one access unit as an Annex-B byte stream. A renderer whose
+/// `deliver` is one access unit as an Annex-B byte stream, with the source's
+/// own time for it when the pipeline has one. A renderer whose
 /// pipeline has such a stream exposes one, so the App can record it to a
 /// file without re-encoding.
 ///
@@ -16,14 +17,17 @@ private let log = Logger(subsystem: "app.regi.mac", category: "recording")
 /// from anywhere. Both sides go through the lock.
 public final class EncodedVideoTap: @unchecked Sendable {
     private let lock = NSLock()
-    private var _sink: (@Sendable ([UInt8]) -> Void)?
+    private var _sink: Sink?
     private var _sawFrame = false
     private var _keyframeWanted = false
 
     public init() {}
 
+    /// An access unit and its source time (nil: the source has none).
+    public typealias Sink = @Sendable (_ accessUnit: [UInt8], _ time: CMTime?) -> Void
+
     /// Receives each access unit while set. Runs on the producer's thread.
-    public var sink: (@Sendable ([UInt8]) -> Void)? {
+    public var sink: Sink? {
         get { lock.withLock { _sink } }
         set { lock.withLock { _sink = newValue } }
     }
@@ -34,12 +38,14 @@ public final class EncodedVideoTap: @unchecked Sendable {
 
     /// Producer side: hand over one access unit. `data` may point at memory
     /// the producer reuses, so it is copied, and only while a sink listens.
-    public func deliver(_ data: Data) {
-        let sink = lock.withLock { () -> (@Sendable ([UInt8]) -> Void)? in
+    /// `time` is the source's timestamp, e.g. RTP's 90 kHz clock; without
+    /// one, the consumer uses arrival time.
+    public func deliver(_ data: Data, time: CMTime? = nil) {
+        let sink = lock.withLock { () -> Sink? in
             _sawFrame = true
             return _sink
         }
-        sink?([UInt8](data))
+        sink?([UInt8](data), time)
     }
 
     /// Consumer side: ask the source for a keyframe, if it can send one.
@@ -154,10 +160,10 @@ public struct H264RecordingGate {
                                  sample: Sample(avcc: H264.avcc(vcl), keyframe: true, time: .zero))
         }
         // A file needs strictly increasing times; two units can arrive within
-        // one clock tick.
+        // one clock tick, or carry the same source time.
         var pts = CMTimeSubtract(time, segmentStart)
         if CMTimeCompare(pts, lastTime) <= 0 {
-            pts = CMTimeAdd(lastTime, CMTime(value: 1, timescale: 1_000_000))
+            pts = CMTimeAdd(lastTime, CMTime(value: 1, timescale: H264FileRecorder.timescale))
         }
         lastTime = pts
         return .sample(Sample(avcc: H264.avcc(vcl), keyframe: keyframe, time: pts))
@@ -168,6 +174,9 @@ public struct H264RecordingGate {
 /// re-encoding. A resolution change closes the file and continues in a new
 /// one ("name (2).mp4", …), since one MP4 track has one set of parameter sets.
 public final class H264FileRecorder: @unchecked Sendable {
+    /// The track's timescale: RTP's video clock, so source times keep their
+    /// precision (AVAssetWriter's default, 600, rounds 60 fps frames together).
+    static let timescale: CMTimeScale = 90_000
     private let tap: EncodedVideoTap
     private let directory: URL
     private let baseName: String
@@ -193,8 +202,10 @@ public final class H264FileRecorder: @unchecked Sendable {
         tap.requestKeyframe()
         lastKeyframeRequest = Date()
         let clock = CMClockGetHostTimeClock()
-        tap.sink = { [weak self] unit in
-            let time = CMClockGetTime(clock)
+        tap.sink = { [weak self] unit, sourceTime in
+            // ponytail: arrival time for sources without timestamps (VNC);
+            // it carries the network's jitter into the file.
+            let time = sourceTime ?? CMClockGetTime(clock)
             self?.queue.async { self?.receive(unit, at: time) }
         }
     }
@@ -253,6 +264,7 @@ public final class H264FileRecorder: @unchecked Sendable {
             let writer = try AVAssetWriter(outputURL: url, fileType: .mp4)
             let input = AVAssetWriterInput(mediaType: .video, outputSettings: nil, sourceFormatHint: format)
             input.expectsMediaDataInRealTime = true
+            input.mediaTimeScale = Self.timescale
             writer.add(input)
             guard writer.startWriting() else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
             writer.startSession(atSourceTime: .zero)

@@ -215,6 +215,46 @@ struct KVMWindowView: View {
         .help("Capture system keyboard shortcuts and/or lock the pointer for relative mouse mode. Optionally hide your local cursor over the video area when you'd rather see only the host's cursor. Keyboard capture requires Accessibility permission.")
     }
 
+    /// Whether Record can start. Reading hasReceivedFirstFrame re-evaluates
+    /// this once video flows; by then the first access unit (if H.264) has
+    /// been through the tap.
+    private var canRecord: Bool {
+        controlsReady && session.hasReceivedFirstFrame && SessionCapture.canRecord(session)
+    }
+
+    private func saveScreenshot() {
+        Task { await capture.saveScreenshot(of: session, host: hostName) }
+    }
+
+    private func toggleRecording() {
+        if capture.recordingSince != nil {
+            capture.stopRecording()
+        } else {
+            capture.startRecording(session, host: hostName)
+        }
+    }
+
+    private var screenshotButton: some View {
+        Button(action: saveScreenshot) {
+            Label("Screenshot", systemImage: "camera")
+        }
+        .disabled(!session.hasReceivedFirstFrame)
+        .help("Save a screenshot to the Desktop (⌥⌘4)")
+    }
+
+    private var recordButton: some View {
+        let recording = capture.recordingSince != nil
+        return Button(action: toggleRecording) {
+            Label(recording ? "Stop Recording" : "Record",
+                  systemImage: recording ? "stop.circle.fill" : "record.circle")
+                .foregroundStyle(recording ? .red : .primary)
+        }
+        .disabled(!recording && !canRecord)
+        .help(recording ? "Stop recording (⌥⌘R)"
+              : canRecord ? "Record the video to the Desktop, without re-encoding (⌥⌘R)"
+              : "Recording needs H.264 video, which this connection isn't sending")
+    }
+
     private var controlsButton: some View {
         Button {
             showControls.toggle()
@@ -274,6 +314,8 @@ struct KVMWindowView: View {
             if fullscreenBarOpen {
                 HStack(spacing: 16) {
                     if !MCPHost.shared.connections.isEmpty { MCPAgentMenu() }
+                    screenshotButton
+                    recordButton
                     captureMenu
                     if hasControlCapabilities { controlsButton }
                     statsButton
@@ -399,6 +441,12 @@ struct KVMWindowView: View {
                 if !MCPHost.shared.connections.isEmpty {
                     ToolbarItem(placement: .primaryAction) { MCPAgentMenu() }
                 }
+                ToolbarItem(placement: .primaryAction) {
+                    ControlGroup {
+                        screenshotButton
+                        recordButton
+                    }
+                }
                 ToolbarItem(placement: .primaryAction) { captureMenu }
                 if hasControlCapabilities {
                     ToolbarItem(placement: .primaryAction) { controlsButton }
@@ -425,18 +473,10 @@ struct KVMWindowView: View {
             canShowControls: hasControlCapabilities && controlsReady,
             toggleControls: { showControls.toggle() },
             toggleStats: { showStats.toggle() },
-            saveScreenshot: { Task { await capture.saveScreenshot(of: session, host: hostName) } },
-            // Reading hasReceivedFirstFrame re-evaluates this once video flows;
-            // by then the first access unit (if H.264) has been through the tap.
-            canRecord: controlsReady && session.hasReceivedFirstFrame && SessionCapture.canRecord(session),
+            saveScreenshot: saveScreenshot,
+            canRecord: canRecord,
             isRecording: capture.recordingSince != nil,
-            toggleRecording: {
-                if capture.recordingSince != nil {
-                    capture.stopRecording()
-                } else {
-                    capture.startRecording(session, host: hostName)
-                }
-            }
+            toggleRecording: toggleRecording
         ))
         .overlay(alignment: .bottomTrailing) {
             CaptureIndicator(capture: capture).padding(12)
