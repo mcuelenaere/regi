@@ -7,6 +7,9 @@ struct KVMWindowView: View {
     /// The session window is full screen: the toolbar is hidden, so its
     /// controls move to `fullscreenControls`.
     let isFullscreen: Bool
+    /// The Stats popover. Owned by the session window: in a window it hangs
+    /// off the status strip's readout, in full screen off the controls bar.
+    @Binding var showStats: Bool
     @Environment(Session.self) private var session
     @Environment(HostTerminals.self) private var terminals
     @State private var capturer = KeyboardCapturer()
@@ -15,7 +18,6 @@ struct KVMWindowView: View {
     @State private var keyboardMonitor: Any?
     @State private var resignObserver: NSObjectProtocol?
     @State private var showControls = false
-    @State private var showStats = false
     @State private var fullscreenBarOpen = false
     /// Full screen only: the pointer is within `handleRevealZone` of the top
     /// edge, which is when the handle for the session controls shows.
@@ -234,7 +236,6 @@ struct KVMWindowView: View {
         } label: {
             Label("Stats", systemImage: "chart.line.uptrend.xyaxis")
         }
-        .accessibilityIdentifier(AXIdentifiers.sessionStatsButton)
         .popover(isPresented: $showStats, arrowEdge: .top) {
             StatsPanel()
                 .environment(session)
@@ -408,13 +409,11 @@ struct KVMWindowView: View {
                     ToolbarItem(placement: .primaryAction) { MCPAgentMenu() }
                 }
                 ToolbarItem(placement: .primaryAction) { captureMenu }
+                // What acts on the host. What you watch (stats, the
+                // terminal panel) is in the status strip under it.
                 if hasControlCapabilities {
                     ToolbarItem(placement: .primaryAction) { controlsButton }
                 }
-                if terminals.canOpen || terminals.isShown {
-                    ToolbarItem(placement: .primaryAction) { terminalButton }
-                }
-                ToolbarItem(placement: .primaryAction) { statsButton }
             }
         }
         .overlay(alignment: .top) {

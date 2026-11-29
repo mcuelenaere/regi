@@ -235,12 +235,15 @@ struct ControlPanel: View {
 /// we have data to show — empty segments collapse rather than
 /// rendering a "Loading…" placeholder.
 struct StatusStrip: View {
+    @Binding var showStats: Bool
     @Environment(Session.self) private var session
+    @Environment(HostTerminals.self) private var terminals
 
     var body: some View {
         HStack(spacing: 12) {
-            videoSection
+            statsButton
             Spacer()
+            if terminals.canOpen || terminals.isShown { terminalButton }
             usbSection
         }
         .font(.caption)
@@ -249,11 +252,47 @@ struct StatusStrip: View {
         .background(.thinMaterial)
     }
 
+    /// The readout opens the full Stats popover (also ⌘I).
+    private var statsButton: some View {
+        Button { showStats.toggle() } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "chart.line.uptrend.xyaxis")
+                videoSection
+                Image(systemName: showStats ? "chevron.down" : "chevron.up")
+                    .font(.system(size: 8, weight: .bold))
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(.secondary)
+        .background(showStats ? Color.primary.opacity(0.1) : .clear, in: RoundedRectangle(cornerRadius: 5))
+        .accessibilityIdentifier(AXIdentifiers.sessionStatsButton)
+        .popover(isPresented: $showStats, arrowEdge: .top) {
+            StatsPanel().environment(session)
+        }
+        .help("Live network and video diagnostics (⌘I).")
+    }
+
+    /// Shows and hides the terminal panel, which opens right above it.
+    private var terminalButton: some View {
+        Button { terminals.toggle() } label: {
+            Label("Terminal", systemImage: "apple.terminal")
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .foregroundStyle(terminals.isShown ? Color.white : Color.secondary)
+        .background(terminals.isShown ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 5))
+        .help(terminals.isShown ? "Hide the host terminal and end its shells (⌘T)" : "Open a shell on the host (⌘T)")
+    }
+
     @ViewBuilder
     private var videoSection: some View {
         if session.videoState != nil || session.latestStats != nil {
             HStack(spacing: 6) {
-                Image(systemName: "display")
                 // Resolution from getVideoState (host's HDMI capture).
                 // Text(verbatim:) bypasses LocalizedStringKey, which
                 // would otherwise insert locale thousand separators

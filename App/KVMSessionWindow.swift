@@ -20,6 +20,8 @@ struct KVMSessionWindow: View {
     @State private var session: Session
     /// Host shells, in the panel under the video (JetKVM OS Services).
     @State private var terminals: HostTerminals
+    /// Stats popover, shared by the status strip, ⌘I and the full-screen bar.
+    @State private var showStats = false
     /// Text-only clipboard sync (VNC, JetKVM OS Services). Inert unless the
     /// session exposes a `TextClipboard`.
     @State private var textClipboardSync: TextClipboardSyncManager?
@@ -61,7 +63,7 @@ struct KVMSessionWindow: View {
         VStack(spacing: 0) {
             ZStack {
                 if isConnectedOrLater {
-                    KVMWindowView(isFullscreen: isFullscreen)
+                    KVMWindowView(isFullscreen: isFullscreen, showStats: $showStats)
                 }
                 if shouldShowOverlay {
                     ConnectionStatusView(
@@ -80,7 +82,7 @@ struct KVMSessionWindow: View {
                 TerminalPanel()
             }
             if isConnectedOrLater && !isFullscreen {
-                StatusStrip()
+                StatusStrip(showStats: $showStats)
             }
         }
         .environment(session)
