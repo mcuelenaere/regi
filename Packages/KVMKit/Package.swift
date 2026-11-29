@@ -19,9 +19,10 @@ let package = Package(
         // Terminal emulator for OS Services host shells: headless in
         // JetKVMKit (what scripts read), its view in the App's panel.
         // Its SwiftTermBuildInfoPlugin (1.19 and up) needs trusting: once
-        // in Xcode, -skipPackagePluginValidation in CI. 1.18 has no plugin
-        // but compiles a Metal shader, which needs Xcode's separately
-        // downloaded Metal toolchain.
+        // in Xcode, and in CI by .github/swiftpm-trusted-plugins.json, which
+        // names the commit, so a version bump must update it too. 1.18 has
+        // no plugin but compiles a Metal shader, which needs Xcode's
+        // separately downloaded Metal toolchain.
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.3"),
     ],
     targets: [
