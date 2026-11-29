@@ -23,7 +23,7 @@ let package = Package(
         // names the commit, so a version bump must update it too. 1.18 has
         // no plugin but compiles a Metal shader, which needs Xcode's
         // separately downloaded Metal toolchain.
-        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.3"),
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.4"),
     ],
     targets: [
         // Shared abstraction with zero external dependencies: the KVMBackend
