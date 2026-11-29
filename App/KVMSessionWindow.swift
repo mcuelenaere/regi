@@ -30,15 +30,15 @@ struct KVMSessionWindow: View {
     /// suppression and the system-presentation-options hide.
     @State private var isFullscreen = false
     /// Pending pause-after-debounce. Replaced/cancelled whenever the
-    /// window's visibility changes — gives the user a 5s grace period
-    /// before we ask the device to pause encoder feed.
+    /// window's visibility changes — gives the user a `pauseDebounce`
+    /// grace period before we ask the device to pause encoder feed.
     @State private var pauseTask: Task<Void, Never>?
     /// True once the debounced pause has gone out, until the next resume.
     @State private var videoPaused = false
     /// Debounce window before pausing on hide. Quick alt-tab /
     /// occlusion blips don't trigger a pause / resume cycle (each of
     /// which costs an IDR on resume).
-    private static let pauseDebounce: Duration = .seconds(5)
+    private static let pauseDebounce: Duration = .seconds(1)
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(TrustedHostStore.self) private var trustStore
 
@@ -145,7 +145,7 @@ struct KVMSessionWindow: View {
         // Bandwidth gate: pause the encoder feed when the window is
         // minimized or fully occluded by other windows; resume the
         // moment it becomes visible again. The pause is debounced
-        // (5s) so a quick alt-tab doesn't cost an IDR on resume.
+        // (pauseDebounce) so a quick alt-tab doesn't cost an IDR on resume.
         .onReceive(NotificationCenter.default.publisher(
             for: NSWindow.didChangeOcclusionStateNotification)
         ) { note in
@@ -269,7 +269,7 @@ struct KVMSessionWindow: View {
             pauseTask?.cancel()
             let session = self.session
             let name = sessionID.displayName
-            gateLog.notice("video for \(name, privacy: .public) pauses in 5 s: window hidden")
+            gateLog.notice("video for \(name, privacy: .public) pauses in \(Self.pauseDebounce, privacy: .public): window hidden")
             pauseTask = Task { @MainActor in
                 try? await Task.sleep(for: Self.pauseDebounce)
                 // An MCP client may have started using it during the debounce.

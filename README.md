@@ -51,7 +51,7 @@ over TCP for standalone VNC servers.
   text syncs both ways and files dropped onto the video land in the host's
   Downloads folder, each with its own cancel button.
 - **Bandwidth gate** *(JetKVM, VNC)*. Once the session window has been
-  minimised or fully covered for 5 s, video pauses: the device stops encoding
+  minimised or fully covered for a second, video pauses: the device stops encoding
   (JetKVM) or Regi stops requesting framebuffer updates (VNC). It resumes
   instantly when the window is back.
 - **Connection stats** (⌘I). Round-trip time, jitter, packet loss, FPS, decode
