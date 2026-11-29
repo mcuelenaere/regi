@@ -312,29 +312,57 @@ struct StatusStrip: View {
         }
     }
 
+    /// Only while the link to the host is down: that is when it explains
+    /// input going nowhere. Clicking it opens Stats, which says more.
     @ViewBuilder
     private var usbSection: some View {
-        if let usb = session.usbState {
-            HStack(spacing: 6) {
-                Image(systemName: "cable.connector")
-                Text(verbatim: "USB \(friendlyUSBState(usb))")
+        if let raw = session.usbState, let warning = USBLink(raw).warning {
+            Button { showStats = true } label: {
+                Label(warning, systemImage: "exclamationmark.triangle.fill")
             }
-            .foregroundStyle(.secondary)
+            .buttonStyle(.borderless)
+            .foregroundStyle(.orange)
+            .help("The KVM's USB link to the host is down. Click for details.")
+        }
+    }
+}
+
+/// The KVM's USB link to the host: the JetKVM's USB device controller
+/// state, which says whether the host has set up the keyboard and mouse.
+struct USBLink {
+    let raw: String
+    init(_ raw: String) { self.raw = raw }
+
+    /// `configured` is the USB spec's "set up and working".
+    var isUp: Bool { raw == "configured" }
+
+    var label: String {
+        switch raw {
+        case "configured": "Connected"
+        case "addressed", "default", "powered", "attached", "connected": "Connecting"
+        case "suspended": "Suspended"
+        case "disconnected", "not attached": "Disconnected"
+        default: raw
         }
     }
 
-    /// Map raw Linux UDC state strings to friendlier client-facing
-    /// labels. `configured` is the USB-spec "fully enumerated and
-    /// working" state — calling it "connected" matches the user's
-    /// mental model better than the kernel's vocabulary.
-    private func friendlyUSBState(_ raw: String) -> String {
+    /// What it means for you; nil while the link is up.
+    var meaning: String? {
         switch raw {
-        case "configured": return "connected"
-        case "addressed", "default", "powered", "attached", "connected":
-            return "connecting"
-        case "suspended": return "suspended"
-        case "disconnected", "not attached": return "disconnected"
-        default: return raw
+        case "configured": nil
+        case "suspended": "The host is asleep or has suspended USB: keys and clicks won't reach it until it wakes."
+        case "disconnected", "not attached": "The host is off, or the USB cable is out: keys and clicks go nowhere."
+        default: "The host is still setting up the KVM's keyboard and mouse."
+        }
+    }
+
+    /// The status bar's warning; nil while the link is up.
+    var warning: String? {
+        switch raw {
+        case "configured": nil
+        case "suspended": "USB suspended: host asleep?"
+        case "disconnected", "not attached": "USB disconnected: host off?"
+        default: "USB connecting…"
         }
     }
 }

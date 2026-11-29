@@ -18,6 +18,7 @@ struct StatsPanel: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                hostSection
                 badgesRow
                 section("Network") {
                     TrafficCard(samples: history)
@@ -80,6 +81,77 @@ struct StatsPanel: View {
             .padding(20)
         }
         .frame(width: 460, height: 640)
+    }
+
+    // MARK: - Host
+
+    /// What the KVM knows about the host, each row only when it does.
+    @ViewBuilder
+    private var hostSection: some View {
+        let rows = hostRows
+        if !rows.isEmpty {
+            section("Host") {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(rows, id: \.label) { HostRow(row: $0) }
+                }
+                .statCardChrome()
+            }
+        }
+    }
+
+    private var hostRows: [HostRow.Model] {
+        var rows: [HostRow.Model] = []
+        if let video = session.videoState {
+            if let error = video.error, !error.isEmpty {
+                rows.append(.init(icon: "display", label: "Video in",
+                                  value: error.replacingOccurrences(of: "_", with: " ").capitalized, tint: .red))
+            } else {
+                let source = video.source.map { $0 == "hdmi" ? nil : "From OS Services' screen capture" } ?? nil
+                rows.append(.init(icon: "display", label: "Video in",
+                                  value: "\(video.width)×\(video.height) · \(Int(video.fps.rounded())) Hz", note: source))
+            }
+        }
+        if let raw = session.usbState {
+            let usb = USBLink(raw)
+            rows.append(.init(icon: "cable.connector", label: "USB", value: usb.label,
+                              tint: usb.isUp ? .green : .orange, note: usb.meaning))
+        }
+        if let row = osServicesRow { rows.append(row) }
+        if let firmware = session.firmwareVersion {
+            rows.append(.init(icon: "cpu", label: "JetKVM", value: "Firmware \(firmware)"))
+        }
+        return rows
+    }
+
+    private var osServicesRow: HostRow.Model? {
+        guard let video = session.videoState, let status = video.osServices else { return nil }
+        let label = "OS Services", icon = "puzzlepiece.extension"
+        if status.enabled == false {
+            return .init(icon: icon, label: label, value: "Off", tint: .secondary,
+                         note: "Turned off in the JetKVM's settings.")
+        }
+        if status.approvalPending == true {
+            return .init(icon: icon, label: label, value: "Waiting for approval", tint: .orange,
+                         note: "Allow this KVM on the host (\"Allow this KVM?\").")
+        }
+        guard status.connected == true else {
+            return .init(icon: icon, label: label, value: "Not running on the host", tint: .secondary,
+                         note: "Install it on the host for clipboard sync, file drops and a terminal.")
+        }
+        let os: String? = switch video.guestClipboard?.os {
+        case "macos": "macOS"
+        case "windows": "Windows"
+        case "linux": "Linux"
+        default: nil
+        }
+        let value = (["Connected", os, status.sender?.version].compactMap { $0 }).joined(separator: " · ")
+        var features: [String] = []
+        if let clipboard = video.guestClipboard, clipboard.read || clipboard.write { features.append("clipboard") }
+        if video.guestFile?.receive == true { features.append("files") }
+        if video.guestTerminal == true { features.append("terminal") }
+        let list = features.joined(separator: ", ")
+        return .init(icon: icon, label: label, value: value,
+                     note: list.isEmpty ? nil : list.prefix(1).uppercased() + list.dropFirst())
     }
 
     // MARK: - Helpers
@@ -256,6 +328,34 @@ private struct MetricCard: View {
                 .fill(Color.secondary.opacity(0.1))
                 .cornerRadius(2)
         }
+    }
+}
+
+private struct HostRow: View {
+    struct Model {
+        let icon: String
+        let label: String
+        let value: String
+        var tint: Color = .primary
+        var note: String? = nil
+    }
+
+    let row: Model
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: row.icon).frame(width: 18).foregroundStyle(.secondary)
+            Text(row.label).foregroundStyle(.secondary).frame(width: 96, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: row.value).foregroundStyle(row.tint)
+                if let note = row.note {
+                    Text(verbatim: note).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .textSelection(.enabled)
     }
 }
 

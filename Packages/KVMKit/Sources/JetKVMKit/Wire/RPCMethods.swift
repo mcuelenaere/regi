@@ -99,6 +99,11 @@ public struct VideoState: Codable, Sendable, Equatable {
     /// True while the host's sender offers shells on `guest-terminal`
     /// channels.
     public let guestTerminal: Bool?
+    /// Where the video comes from: "hdmi", or the OS Services sender's
+    /// screen capture. Absent on firmware without OS Services.
+    public let source: String?
+    /// The OS Services link to the host; absent while the service is off.
+    public let osServices: OSServicesStatus?
 
     public init(
         ready: Bool,
@@ -109,7 +114,9 @@ public struct VideoState: Codable, Sendable, Equatable {
         fps: Double,
         guestClipboard: GuestClipboard? = nil,
         guestFile: GuestFile? = nil,
-        guestTerminal: Bool? = nil
+        guestTerminal: Bool? = nil,
+        source: String? = nil,
+        osServices: OSServicesStatus? = nil
     ) {
         self.ready = ready
         self.streaming = streaming
@@ -120,6 +127,8 @@ public struct VideoState: Codable, Sendable, Equatable {
         self.guestClipboard = guestClipboard
         self.guestFile = guestFile
         self.guestTerminal = guestTerminal
+        self.source = source
+        self.osServices = osServices
     }
 }
 
@@ -129,6 +138,30 @@ public struct GuestClipboard: Codable, Sendable, Equatable {
     public let read: Bool
     public let write: Bool
     public let os: String
+}
+
+/// The OS Services link (firmware `os_services.go`, `osServicesStatusJSON`).
+/// Every member is optional: a firmware that leaves one out mustn't lose the
+/// whole video state to a decoding error.
+public struct OSServicesStatus: Codable, Sendable, Equatable {
+    public struct Sender: Codable, Sendable, Equatable {
+        public let version: String?
+        public let displays: [String]?
+    }
+    /// Turned on in the KVM's settings.
+    public let enabled: Bool?
+    /// A sender on the host is talking to the KVM.
+    public let connected: Bool?
+    /// The host has yet to answer "Allow this KVM?".
+    public let approvalPending: Bool?
+    public let sender: Sender?
+
+    public init(enabled: Bool? = nil, connected: Bool? = nil, approvalPending: Bool? = nil, sender: Sender? = nil) {
+        self.enabled = enabled
+        self.connected = connected
+        self.approvalPending = approvalPending
+        self.sender = sender
+    }
 }
 
 /// The OS Services file service: files dropped on the KVM land in the
