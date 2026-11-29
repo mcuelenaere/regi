@@ -7,7 +7,7 @@ import SwiftUI
 
 /// The host terminal panel under the video: a tab per shell, the shell's
 /// screen, and a bar to drag for its height. Like the JetKVM web UI's
-/// terminal panel, hiding it ends the shells.
+/// terminal panel, closing it ends the shells.
 struct TerminalPanel: View {
     @Environment(HostTerminals.self) private var terminals
     @AppStorage("RegiTerminalPanelHeight") private var height: Double = 280
@@ -71,9 +71,6 @@ struct TerminalPanel: View {
             .disabled(terminals.tabs.filter { $0.ended == nil }.count >= HostTerminals.limit)
             .help("New shell on the host")
             Spacer()
-            Button("Hide") { terminals.hide() }
-                .buttonStyle(.borderless)
-                .help("Hide the terminal and end its shells")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)

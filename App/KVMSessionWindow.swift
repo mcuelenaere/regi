@@ -119,7 +119,7 @@ struct KVMSessionWindow: View {
         }
         .onDisappear {
             MCPHost.shared.unregister(session)
-            terminals.hide()
+            terminals.closeAll()
             // Session.disconnect is async; fire-and-forget so the
             // window-close path stays synchronous. The session reaches
             // .idle and gets deallocated when this view's @State drops.

@@ -247,9 +247,9 @@ struct KVMWindowView: View {
         Button {
             terminals.toggle()
         } label: {
-            Label(terminals.isShown ? "Hide Terminal" : "Terminal", systemImage: "apple.terminal")
+            Label(terminals.isShown ? "Close Terminal" : "Terminal", systemImage: "apple.terminal")
         }
-        .help(terminals.isShown ? "Hide the host terminal and end its shells (⌘T)" : "Open a shell on the host (⌘T)")
+        .help(terminals.isShown ? "Close the host terminal and end its shells (⌘T)" : "Open a shell on the host (⌘T)")
     }
 
     /// Full screen hides the menu bar and toolbar outright, so touching the

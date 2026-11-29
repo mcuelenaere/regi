@@ -267,7 +267,7 @@ struct RegiCommands: Commands {
                     .disabled(!sessionActions.canShowControls)
                 Button("Show Connection Stats", action: sessionActions.toggleStats)
                     .keyboardShortcut("i", modifiers: .command)
-                Button(sessionActions.terminalShown ? "Hide Terminal" : "Show Terminal",
+                Button(sessionActions.terminalShown ? "Close Terminal" : "Show Terminal",
                        action: sessionActions.toggleTerminal)
                     .keyboardShortcut("t", modifiers: .command)
                     .disabled(!sessionActions.canToggleTerminal && !sessionActions.terminalShown)

@@ -50,7 +50,7 @@ over TCP for standalone VNC servers.
 - **Host terminal** *(JetKVM)*. With OS Services on the host, ⌘T (or
   Terminal in the status bar) opens a panel under the video with up to four
   shells on the host, as its logged-in user, like the JetKVM web UI's
-  terminal. Hiding the panel ends them.
+  terminal. Closing the panel ends them.
 - **Clipboard and file transfer** *(JetKVM)*. With OS Services firmware,
   text syncs both ways and files dropped onto the video land in the host's
   Downloads folder, each with its own cancel button.

@@ -278,7 +278,12 @@ struct StatusStrip: View {
     /// Shows and hides the terminal panel, which opens right above it.
     private var terminalButton: some View {
         Button { terminals.toggle() } label: {
-            Label("Terminal", systemImage: "apple.terminal")
+            HStack(spacing: 6) {
+                Image(systemName: "apple.terminal")
+                Text("Terminal")
+                Image(systemName: terminals.isShown ? "chevron.down" : "chevron.up")
+                    .font(.system(size: 8, weight: .bold))
+            }
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .contentShape(Rectangle())
@@ -286,7 +291,7 @@ struct StatusStrip: View {
         .buttonStyle(.borderless)
         .foregroundStyle(terminals.isShown ? Color.white : Color.secondary)
         .background(terminals.isShown ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 5))
-        .help(terminals.isShown ? "Hide the host terminal and end its shells (⌘T)" : "Open a shell on the host (⌘T)")
+        .help(terminals.isShown ? "Close the host terminal and end its shells (⌘T)" : "Open a shell on the host (⌘T)")
     }
 
     @ViewBuilder

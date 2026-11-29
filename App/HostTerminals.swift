@@ -11,8 +11,8 @@ private let log = Logger(subsystem: "app.regi.mac", category: "terminal")
 /// panel. You and MCP scripts share them: each tab's `TerminalView` is the
 /// one emulator both see, the panel drawing it and scripts reading its text.
 ///
-/// No shell runs unseen: opening one shows the panel, and hiding the panel
-/// or closing the window ends them all.
+/// No shell runs unseen: opening one shows the panel, and closing the panel
+/// or the window ends them all.
 @MainActor
 @Observable
 final class HostTerminals {
@@ -45,17 +45,17 @@ final class HostTerminals {
 
     var canOpen: Bool { session?.canOpenTerminal == true }
 
-    /// ⌘T: show the panel with a new shell of yours, or hide it, ending
+    /// ⌘T: show the panel with a new shell of yours, or close it, ending
     /// every shell.
     func toggle() {
         if isShown {
-            hide()
+            closeAll()
         } else {
             Task { _ = try? await open(by: .you) }
         }
     }
 
-    func hide() {
+    func closeAll() {
         for tab in tabs { tab.close() }
         tabs = []
         selected = nil
@@ -90,7 +90,7 @@ final class HostTerminals {
         tab.close()
         tabs.removeAll { $0 === tab }
         if selected == tab.id { selected = tabs.last?.id }
-        if tabs.isEmpty { hide() }
+        if tabs.isEmpty { closeAll() }
     }
 
     func tab(_ id: Int) -> HostTerminal? { tabs.first { $0.id == id } }
