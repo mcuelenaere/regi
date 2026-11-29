@@ -186,6 +186,14 @@ enum MCPTools {
                 "power_actions": .array(session.availablePowerActions.map { .string($0.rawValue) }),
                 "script_running": .bool(MCPHost.shared.scripts[open.id] != nil),
             ]
+            if UserDefaults.standard.bool(forKey: MCPHost.terminalsEnabledKey), session.canOpenTerminal || !open.terminals.tabs.isEmpty {
+                entry["terminals"] = .array(open.terminals.tabs.map { tab in
+                    var item: [String: Value] = ["id": .int(tab.id), "title": .string(tab.title),
+                                                 "opened_by": .string(tab.opener.rawValue)]
+                    if let ended = tab.ended { item["ended"] = .string(ended) }
+                    return .object(item)
+                })
+            }
             if let size = ScreenReader.size(of: session) {
                 entry["framebuffer"] = ["width": .int(size.width), "height": .int(size.height)]
             }
@@ -402,7 +410,8 @@ enum MCPTools {
             Tool(name: "list_sessions",
                  description: """
                     Open sessions: id, state, framebuffer size (the pixel space every coordinate uses), available power \
-                    actions, the power LED, and whether a script is running.
+                    actions, the power LED, whether a script is running, and the host terminals open in the session \
+                    (present when run_script's terminal API works there).
                     """,
                  inputSchema: object([:]), annotations: readOnly),
             Tool(name: "screenshot",
@@ -461,6 +470,7 @@ enum MCPTools {
         pointer.move(target, { durationMs = 0 }?)                       // 0 jumps; more glides
         pointer.drag(from, to, { durationMs = 300, button = "left" }?)
         pointer.scroll(dy, dx = 0)                                      // wheel notches at the pointer; dy > 0 scrolls down
+        terminal.list(), terminal.open(), terminal.get(id): Terminal     // see Terminals below
         sleep(ms)
         log(...values)
 
@@ -499,6 +509,32 @@ enum MCPTools {
         snapshot(label, { marks: candidates }): each box is drawn tagged with its index in marks, so you can \
         pick one by number next call. Elements are detections, not facts: a few miss, a few are spurious, so \
         keep marks to the candidates (a region or a filter), not the whole screen.
+
+        Terminals: where list_sessions has a terminals list (a JetKVM whose host runs OS Services, and the \
+        user allowed it), a script can use real shells on the host, as its logged-in desktop user. They are \
+        the tabs of the terminal panel in the session window: the user sees them and may have opened some \
+        (opened_by: "you"); terminal.open() adds a tab (the host allows 4). A terminal stays open across \
+        run_script calls until it is closed, so a long job can be checked on later with terminal.get(id). \
+        The screen is a real terminal emulator's, so pagers, prompts, progress bars, full-screen programs and \
+        any shell (zsh, bash, fish, PowerShell) work as they would for a person.
+        type Terminal = {
+          id,
+          type(text),                     // keystrokes; "\n" is Enter
+          press(...chords, { intervalMs = 50 }?),   // "ctrl+c", "q", "up", "tab", "esc", "alt+b"
+          text(): string[],               // the visible screen
+          mark(): number,                 // the cursor's line, for since
+          output({ since }?): string[],   // rendered lines since the last type/press (or since a mark; 0 = all)
+          waitForText(what, { timeoutS = 30, since, gone = false }?): { text, index, match } | null,
+          close(),                        // ends the shell
+        }
+        waitForText matches lines printed since the last type/press: a string case-insensitively, a RegExp \
+        with its groups in match. It throws on timeout or if the shell ends, with the last lines. A command \
+        gives no exit status by itself; type `cmd; echo "rc=$?"` (PowerShell: `cmd; "rc=$LASTEXITCODE"`) and \
+        wait for /rc=(\\d+)/: the echoed command line shows the literal $?, so only the result matches. A \
+        pager (git log, man) waits on its screen: press "q". A program asking a question waits for your \
+        answer; ctrl+c stops a command. Start a line with a space to keep it out of shell history.
+        Example: const t = await terminal.open(); await t.type('uname -a; echo "rc=$?"\\n'); \
+        const done = await t.waitForText(/rc=(\\d+)/); return { rc: Number(done.match[1]), out: await t.output() };
 
         Returns {ok: true, result, log, elapsed_s}, then any snapshots. trace: true adds the trace: one timed \
         line per key press, typing, click (what was asked for and where it landed), wait and snapshot. A script \

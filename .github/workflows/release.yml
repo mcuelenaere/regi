@@ -159,6 +159,7 @@ jobs:
             -configuration Release \
             -destination 'platform=macOS' \
             -archivePath build/Regi.xcarchive \
+            -skipPackagePluginValidation \
             MARKETING_VERSION="${{ steps.version.outputs.version }}" \
             CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             archive

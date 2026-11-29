@@ -96,6 +96,9 @@ public struct VideoState: Codable, Sendable, Equatable {
     public let fps: Double
     public let guestClipboard: GuestClipboard?
     public let guestFile: GuestFile?
+    /// True while the host's sender offers shells on `guest-terminal`
+    /// channels.
+    public let guestTerminal: Bool?
 
     public init(
         ready: Bool,
@@ -105,7 +108,8 @@ public struct VideoState: Codable, Sendable, Equatable {
         height: Int,
         fps: Double,
         guestClipboard: GuestClipboard? = nil,
-        guestFile: GuestFile? = nil
+        guestFile: GuestFile? = nil,
+        guestTerminal: Bool? = nil
     ) {
         self.ready = ready
         self.streaming = streaming
@@ -115,6 +119,7 @@ public struct VideoState: Codable, Sendable, Equatable {
         self.fps = fps
         self.guestClipboard = guestClipboard
         self.guestFile = guestFile
+        self.guestTerminal = guestTerminal
     }
 }
 

@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import AppKit
+import KVMKit
+import SwiftTerm
+import OSLog
+
+private let log = Logger(subsystem: "app.regi.mac", category: "terminal")
+
+/// The host shells of one session window, shown as tabs in the terminal
+/// panel. You and MCP scripts share them: each tab's `TerminalView` is the
+/// one emulator both see, the panel drawing it and scripts reading its text.
+///
+/// No shell runs unseen: opening one shows the panel, and hiding the panel
+/// or closing the window ends them all.
+@MainActor
+@Observable
+final class HostTerminals {
+    /// The host's own limit, the browser's shells included; ours alone
+    /// can't pass it either.
+    static let limit = 4
+
+    private(set) var tabs: [HostTerminal] = []
+    var selected: HostTerminal.ID?
+    private(set) var isShown = false
+    /// Why the last open failed, shown in the panel until the next one.
+    private(set) var openError: String?
+    /// While a script runs on the session, its terminals take no keys from
+    /// you (as the video doesn't), only from the script.
+    var inputLocked = false {
+        didSet {
+            guard inputLocked else { return }
+            for tab in tabs where tab.view.window?.firstResponder === tab.view {
+                tab.view.window?.makeFirstResponder(nil)
+            }
+        }
+    }
+
+    @ObservationIgnored private weak var session: Session?
+    @ObservationIgnored private var nextID = 1
+
+    init(session: Session) {
+        self.session = session
+    }
+
+    var canOpen: Bool { session?.canOpenTerminal == true }
+
+    /// ⌘T: show the panel with a new shell of yours, or hide it, ending
+    /// every shell.
+    func toggle() {
+        if isShown {
+            hide()
+        } else {
+            Task { _ = try? await open(by: .you) }
+        }
+    }
+
+    func hide() {
+        for tab in tabs { tab.close() }
+        tabs = []
+        selected = nil
+        openError = nil
+        isShown = false
+    }
+
+    @discardableResult
+    func open(by opener: HostTerminal.Opener) async throws -> HostTerminal {
+        isShown = true
+        openError = nil
+        do {
+            guard let session else { throw GuestTerminalError.unavailable }
+            guard tabs.filter({ $0.ended == nil }).count < Self.limit else {
+                throw HostTerminalError("the host runs at most \(Self.limit) terminals; close one first")
+            }
+            let guest = try await session.openTerminal()
+            let tab = HostTerminal(id: nextID, guest: guest, opener: opener)
+            nextID += 1
+            tabs.append(tab)
+            selected = tab.id
+            log.info("terminal \(tab.id, privacy: .public) opened by \(String(describing: opener), privacy: .public)")
+            return tab
+        } catch {
+            openError = "\(error)"
+            throw error
+        }
+    }
+
+    /// Ends the tab's shell; the panel goes when its last tab does.
+    func close(_ tab: HostTerminal) {
+        tab.close()
+        tabs.removeAll { $0 === tab }
+        if selected == tab.id { selected = tabs.last?.id }
+        if tabs.isEmpty { hide() }
+    }
+
+    func tab(_ id: Int) -> HostTerminal? { tabs.first { $0.id == id } }
+}
+
+struct HostTerminalError: Error, CustomStringConvertible {
+    let description: String
+    init(_ description: String) { self.description = description }
+}
+
+/// One shell on the host: its OS Services channel and the terminal view
+/// that emulates it.
+@MainActor
+@Observable
+final class HostTerminal: Identifiable {
+    enum Opener: String { case you, script }
+
+    let id: Int
+    let opener: Opener
+    /// What the shell set as its title (OSC 0/2), else "Shell N".
+    private(set) var title: String
+    /// Why the shell ended; nil while it runs.
+    private(set) var ended: String?
+    @ObservationIgnored let view: TerminalView
+
+    @ObservationIgnored private let guest: GuestTerminal
+    @ObservationIgnored private var delegate: Delegate?
+
+    fileprivate init(id: Int, guest: GuestTerminal, opener: Opener) {
+        self.id = id
+        self.guest = guest
+        self.opener = opener
+        title = "Shell \(id)"
+        var options = TerminalOptions.default
+        options.scrollback = 10_000
+        view = TerminalView(frame: CGRect(x: 0, y: 0, width: 800, height: 300), options: options)
+        view.optionAsMetaKey = true
+        let delegate = Delegate(owner: self)
+        self.delegate = delegate
+        view.terminalDelegate = delegate
+        let size = view.terminalDimensions
+        guest.resize(rows: size.rows, cols: size.cols)
+        Task { [weak self, guest] in
+            for await data in guest.output {
+                self?.view.feed(byteArray: ArraySlice(data))
+            }
+            let reason = await guest.endReason() ?? "The terminal closed"
+            guard let self else { return }
+            ended = reason
+            view.feed(text: "\r\n[\(reason)]\r\n")
+            log.info("terminal \(self.id, privacy: .public) ended: \(reason, privacy: .public)")
+        }
+    }
+
+    fileprivate func close() { guest.close() }
+
+    // MARK: - For scripts
+
+    /// Typed as on a keyboard: a newline is Enter.
+    func type(_ text: String) {
+        guest.send(Data(text.replacingOccurrences(of: "\r\n", with: "\r").replacingOccurrences(of: "\n", with: "\r").utf8))
+    }
+
+    func press(_ chord: String) throws {
+        let applicationCursor = view.terminalInputStateSnapshot()?.applicationCursor ?? false
+        guest.send(Data(try TerminalKeys.bytes(for: chord, applicationCursor: applicationCursor)))
+    }
+
+    var screen: [String] { TerminalText.screen(snapshot) }
+    var mark: Int { TerminalText.mark(snapshot) }
+    func output(since: Int) -> [String] { TerminalText.output(snapshot, since: since) }
+
+    private var snapshot: TerminalText.Snapshot { { [view] in view.terminalContentSnapshot(region: $0, buffer: $1) } }
+
+    // MARK: - Terminal view
+
+    fileprivate func send(_ data: ArraySlice<UInt8>) { guest.send(Data(data)) }
+    fileprivate func resized(cols: Int, rows: Int) { guest.resize(rows: rows, cols: cols) }
+    fileprivate func setTitle(_ title: String) { if !title.isEmpty { self.title = title } }
+
+    /// Holds no strong reference back, so a tab that goes away frees its view.
+    private final class Delegate: TerminalViewDelegate {
+        weak var owner: HostTerminal?
+        init(owner: HostTerminal) { self.owner = owner }
+
+        func send(source: TerminalView, data: ArraySlice<UInt8>) { owner?.send(data) }
+        func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) { owner?.resized(cols: newCols, rows: newRows) }
+        func setTerminalTitle(source: TerminalView, title: String) { owner?.setTitle(title) }
+        func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+        func scrolled(source: TerminalView, position: Double) {}
+        func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
+            if let url = URL(string: link), ["http", "https"].contains(url.scheme) { NSWorkspace.shared.open(url) }
+        }
+        func bell(source: TerminalView) { NSSound.beep() }
+        /// OSC 52: a program on the host asking to set this Mac's clipboard.
+        /// Ignored: clipboard sync is opt-in, and selecting text and ⌘C
+        /// still copies.
+        func clipboardCopy(source: TerminalView, content: Data) {}
+        func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+    }
+}

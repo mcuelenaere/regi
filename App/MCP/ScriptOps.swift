@@ -25,7 +25,7 @@ enum ScriptOps {
             throw Failure("the session's window was closed")
         }
         let started = Date()
-        if ScriptRun.inputOps.contains(name) {
+        if ScriptRun.inputOps.contains(name), !name.hasPrefix("terminal_") {
             // The backends drop input silently while not connected.
             guard case .connected = open.session.state else {
                 throw Failure("\(open.id) is \(MCPTools.describe(open.session)), so input would be lost")
@@ -37,7 +37,7 @@ enum ScriptOps {
             if let summary { record(run, name, summary, error: nil, since: started) }
             return value
         } catch {
-            if !(error is CancellationError), !["ocr", "elements", "size"].contains(name) {
+            if !(error is CancellationError), !["ocr", "elements", "size", "terminal_text", "terminal_output", "terminal_list"].contains(name) {
                 record(run, name, "", error: "\(error)", since: started)
             }
             throw error
@@ -70,8 +70,77 @@ enum ScriptOps {
         case "click": return try await click(a, open)
         case "drag": return try await drag(a, open)
         case "scroll": return try await scroll(a, session)
+        case let name where name.hasPrefix("terminal_"): return try await terminal(name, a, open)
         default: throw Failure("unknown operation \(name)")
         }
+    }
+
+    // MARK: - Host terminals
+
+    /// The shells in the session window's terminal panel (JetKVM with OS
+    /// Services), yours and the scripts'. Only when the user allowed it in
+    /// Settings: a shell runs anything as the host's desktop user.
+    private static func terminal(_ name: String, _ a: MCPTools.Args, _ open: MCPHost.OpenSession) async throws -> (Value, String?) {
+        guard UserDefaults.standard.bool(forKey: MCPHost.terminalsEnabledKey) else {
+            throw Failure("host terminals are off for scripts; the user can turn them on in Regi ▸ Settings ▸ MCP ▸ Allow scripts to use host terminals")
+        }
+        let terminals = open.terminals
+        if name == "terminal_list" {
+            return (.array(terminals.tabs.map(describe)), nil)
+        }
+        if name == "terminal_open" {
+            guard terminals.canOpen else {
+                throw Failure("\(open.id) offers no terminal: that needs a JetKVM whose host runs OS Services with its terminal on")
+            }
+            let tab = try await terminals.open(by: .script)
+            return (["id": .int(tab.id), "mark": .int(tab.mark)], "opened terminal \(tab.id)")
+        }
+        let id = Int(a.number("id") ?? -1)
+        guard let tab = terminals.tab(id) else {
+            let open = terminals.tabs.map { String($0.id) }.joined(separator: ", ")
+            throw Failure("no terminal \(id) in \(open.isEmpty ? "this session (none is open)" : "this session; open: \(open)")")
+        }
+        switch name {
+        case "terminal_text":
+            return (["lines": .array(tab.screen.map(Value.string)), "mark": .int(tab.mark)], nil)
+        case "terminal_output":
+            let since = a.number("since").map { Int($0) } ?? tab.mark
+            var result: [String: Value] = ["lines": .array(tab.output(since: since).map(Value.string))]
+            if let ended = tab.ended { result["ended"] = .string(ended) }
+            return (.object(result), nil)
+        case "terminal_type":
+            try running(tab)
+            let text = try a.required("text")
+            let mark = tab.mark
+            tab.type(text)
+            return (["mark": .int(mark)], "terminal \(tab.id): \(text.prefix(200))")
+        case "terminal_press":
+            try running(tab)
+            let chords = a.raw["chords"]?.arrayValue?.compactMap(\.stringValue) ?? []
+            let interval = min(max(a.number("interval_ms") ?? 50, 0), 2000)
+            let mark = tab.mark
+            for (index, chord) in chords.enumerated() {
+                if index > 0 { try await Task.sleep(for: .milliseconds(Int(interval))) }
+                do { try tab.press(chord) } catch { throw Failure("\(error)") }
+            }
+            return (["mark": .int(mark)], "terminal \(tab.id): \(chords.joined(separator: ", "))")
+        case "terminal_close":
+            terminals.close(tab)
+            return (.object([:]), "closed terminal \(tab.id)")
+        default:
+            throw Failure("unknown operation \(name)")
+        }
+    }
+
+    private static func running(_ tab: HostTerminal) throws {
+        if let ended = tab.ended { throw Failure("terminal \(tab.id) has ended (\(ended)); open another") }
+    }
+
+    private static func describe(_ tab: HostTerminal) -> Value {
+        var entry: [String: Value] = ["id": .int(tab.id), "title": .string(tab.title),
+                                      "opened_by": .string(tab.opener.rawValue)]
+        if let ended = tab.ended { entry["ended"] = .string(ended) }
+        return .object(entry)
     }
 
     // MARK: - Screen

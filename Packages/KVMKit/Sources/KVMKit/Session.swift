@@ -83,6 +83,15 @@ public final class Session {
     public func cancelFileDrop() { jetKVM?.cancelFileDrop() }
     public func cancelFileDrop(item id: Int) { jetKVM?.cancelFileDrop(item: id) }
 
+    /// Whether the host's OS Services sender offers shells (JetKVM).
+    public var canOpenTerminal: Bool { jetKVM?.canOpenGuestTerminal ?? false }
+
+    /// A new shell on the host, as its desktop user.
+    public func openTerminal() async throws -> GuestTerminal {
+        guard let jetKVM else { throw GuestTerminalError.unavailable }
+        return try await jetKVM.openGuestTerminal()
+    }
+
     // MARK: - Power control (backend-agnostic)
 
     /// Power actions the active backend can perform right now — empty when it

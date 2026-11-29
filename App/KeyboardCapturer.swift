@@ -6,6 +6,7 @@ import CoreGraphics
 import Darwin
 import IOKit
 import OSLog
+import SwiftTerm
 
 private let log = Logger(subsystem: "app.regi.mac", category: "tap")
 
@@ -372,7 +373,9 @@ final class KeyboardCapturer {
             // Only swallow while the capturing window is key. Otherwise
             // we'd grab Cmd+Tab system-wide, or eat typing aimed at
             // another of our windows (e.g. the Hosts window's sheets).
-            guard !passThrough, NSApp.isActive, boundWindow?.isKeyWindow == true else {
+            // A host terminal in this window has its own shell to type into.
+            guard !passThrough, NSApp.isActive, boundWindow?.isKeyWindow == true,
+                  !(boundWindow?.firstResponder is TerminalView) else {
                 return Unmanaged.passUnretained(event)
             }
 

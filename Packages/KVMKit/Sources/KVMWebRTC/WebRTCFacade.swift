@@ -588,16 +588,19 @@ func pacedSend(_ data: Data, isBinary: Bool, on channel: RTCDataChannel, highWat
 }
 
 /// A data channel opened on a live connection by `openDataChannel`.
-/// Text messages from the device arrive on `textMessages`, which ends
-/// when the channel closes.
+/// Text and binary messages from the device arrive on `textMessages` and
+/// `binaryMessages`, which end when the channel closes.
 public final class DataChannel: NSObject, RTCDataChannelDelegate, @unchecked Sendable {
     public let textMessages: AsyncStream<String>
+    public let binaryMessages: AsyncStream<Data>
     private let continuation: AsyncStream<String>.Continuation
+    private let binaryContinuation: AsyncStream<Data>.Continuation
     private let channel: RTCDataChannel
 
     fileprivate init(_ channel: RTCDataChannel) {
         self.channel = channel
         (textMessages, continuation) = AsyncStream.makeStream()
+        (binaryMessages, binaryContinuation) = AsyncStream.makeStream()
         super.init()
         channel.delegate = self
     }
@@ -610,16 +613,24 @@ public final class DataChannel: NSObject, RTCDataChannelDelegate, @unchecked Sen
 
     public func close() {
         channel.close()
+        finish()
+    }
+
+    private func finish() {
         continuation.finish()
+        binaryContinuation.finish()
     }
 
     public func dataChannelDidChangeState(_ dataChannel: RTCDataChannel) {
         log.info("\(dataChannel.label, privacy: .public) channel state=\(stateLabel(dataChannel.readyState), privacy: .public)")
-        if dataChannel.readyState == .closed { continuation.finish() }
+        if dataChannel.readyState == .closed { finish() }
     }
 
     public func dataChannel(_ dataChannel: RTCDataChannel, didReceiveMessageWith buffer: RTCDataBuffer) {
-        guard !buffer.isBinary, let text = String(data: buffer.data, encoding: .utf8) else { return }
-        continuation.yield(text)
+        if buffer.isBinary {
+            binaryContinuation.yield(buffer.data)
+        } else if let text = String(data: buffer.data, encoding: .utf8) {
+            continuation.yield(text)
+        }
     }
 }

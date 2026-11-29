@@ -8,6 +8,7 @@ struct KVMWindowView: View {
     /// controls move to `fullscreenControls`.
     let isFullscreen: Bool
     @Environment(Session.self) private var session
+    @Environment(HostTerminals.self) private var terminals
     @State private var capturer = KeyboardCapturer()
     @State private var pointerLock = PointerLockManager()
     @State private var hostKey = HostKeyDetector()
@@ -241,6 +242,15 @@ struct KVMWindowView: View {
         .help("Live network and video diagnostics.")
     }
 
+    private var terminalButton: some View {
+        Button {
+            terminals.toggle()
+        } label: {
+            Label(terminals.isShown ? "Hide Terminal" : "Terminal", systemImage: "apple.terminal")
+        }
+        .help(terminals.isShown ? "Hide the host terminal and end its shells (⌘T)" : "Open a shell on the host (⌘T)")
+    }
+
     /// Full screen hides the menu bar and toolbar outright, so touching the
     /// top edge never covers the host's top row (its own menu bar, on a Mac).
     /// The session controls live behind this handle instead, which shows
@@ -273,6 +283,7 @@ struct KVMWindowView: View {
                     if !MCPHost.shared.connections.isEmpty { MCPAgentMenu() }
                     captureMenu
                     if hasControlCapabilities { controlsButton }
+                    if terminals.canOpen || terminals.isShown { terminalButton }
                     statsButton
                     Divider().frame(height: 18)
                     Button {
@@ -400,6 +411,9 @@ struct KVMWindowView: View {
                 if hasControlCapabilities {
                     ToolbarItem(placement: .primaryAction) { controlsButton }
                 }
+                if terminals.canOpen || terminals.isShown {
+                    ToolbarItem(placement: .primaryAction) { terminalButton }
+                }
                 ToolbarItem(placement: .primaryAction) { statsButton }
             }
         }
@@ -421,7 +435,10 @@ struct KVMWindowView: View {
         .focusedSceneValue(\.sessionActions, SessionActions(
             canShowControls: hasControlCapabilities && controlsReady,
             toggleControls: { showControls.toggle() },
-            toggleStats: { showStats.toggle() }
+            toggleStats: { showStats.toggle() },
+            canToggleTerminal: terminals.canOpen,
+            terminalShown: terminals.isShown,
+            toggleTerminal: { terminals.toggle() }
         ))
         .onAppear {
             // Wire capturer event handlers into the same Session methods
@@ -504,6 +521,7 @@ struct KVMWindowView: View {
         .onChange(of: runningScript != nil) { _, running in
             if running { pointerLock.disable() }
             capturer.passThrough = running
+            terminals.inputLocked = running
         }
         .onDisappear {
             capturer.disable()

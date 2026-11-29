@@ -17,7 +17,9 @@ private let gateLog = Logger(subsystem: "app.regi.mac", category: "bandwidth-gat
 /// re-opens by clicking the host again in HostsView.
 struct KVMSessionWindow: View {
     let sessionID: KVMSessionWindowID
-    @State private var session = Session()
+    @State private var session: Session
+    /// Host shells, in the panel under the video (JetKVM OS Services).
+    @State private var terminals: HostTerminals
     /// Text-only clipboard sync (VNC, JetKVM OS Services). Inert unless the
     /// session exposes a `TextClipboard`.
     @State private var textClipboardSync: TextClipboardSyncManager?
@@ -41,6 +43,13 @@ struct KVMSessionWindow: View {
     private static let pauseDebounce: Duration = .seconds(1)
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(TrustedHostStore.self) private var trustStore
+
+    init(sessionID: KVMSessionWindowID) {
+        self.sessionID = sessionID
+        let session = Session()
+        _session = State(initialValue: session)
+        _terminals = State(initialValue: HostTerminals(session: session))
+    }
 
     var body: some View {
         // VStack(ZStack(KVM + overlay), StatusStrip): the StatusStrip
@@ -67,11 +76,15 @@ struct KVMSessionWindow: View {
                     .transition(.opacity)
                 }
             }
+            if isConnectedOrLater && terminals.isShown {
+                TerminalPanel()
+            }
             if isConnectedOrLater && !isFullscreen {
                 StatusStrip()
             }
         }
         .environment(session)
+        .environment(terminals)
         .navigationTitle(sessionID.displayName)
         .background(WindowAccessor(window: $ownWindow))
         // Expose this session to MCP clients while the window is open.
@@ -80,7 +93,7 @@ struct KVMSessionWindow: View {
         // watching. A direct call rather than an .onChange, which SwiftUI
         // doesn't deliver to a minimized window.
         .onAppear {
-            MCPHost.shared.register(sessionID, session: session,
+            MCPHost.shared.register(sessionID, session: session, terminals: terminals,
                                     close: { dismissWindow() }, gate: { updateBandwidthGate() })
         }
         .task {
@@ -104,6 +117,7 @@ struct KVMSessionWindow: View {
         }
         .onDisappear {
             MCPHost.shared.unregister(session)
+            terminals.hide()
             // Session.disconnect is async; fire-and-forget so the
             // window-close path stays synchronous. The session reaches
             // .idle and gets deallocated when this view's @State drops.
