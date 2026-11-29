@@ -512,8 +512,9 @@ enum MCPTools {
 
         Terminals: where list_sessions has a terminals list (a JetKVM whose host runs OS Services, and the \
         user allowed it), a script can use real shells on the host, as its logged-in desktop user. They are \
-        the tabs of the terminal panel in the session window: the user sees them and may have opened some \
-        (opened_by: "you"); terminal.open() adds a tab (the host allows 4). A terminal stays open across \
+        the tabs in the session window's status bar, shown in the terminal panel above it: the user sees them \
+        and may have opened some (opened_by: "you"). terminal.open() adds a tab and shows the panel (the host \
+        allows 4); the user may hide the panel again, which keeps the shells running. A terminal stays open across \
         run_script calls until it is closed, so a long job can be checked on later with terminal.get(id). \
         The screen is a real terminal emulator's, so pagers, prompts, progress bars, full-screen programs and \
         any shell (zsh, bash, fish, PowerShell) work as they would for a person.
