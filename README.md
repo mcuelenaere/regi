@@ -54,8 +54,8 @@ over TCP for standalone VNC servers.
   minimised or fully covered for a second, video pauses: the device stops encoding
   (JetKVM) or Regi stops requesting framebuffer updates (VNC). It resumes
   instantly when the window is back.
-- **Screenshots and recording.** Save Screenshot (⌥⌘4, or the camera
-  button in the toolbar) puts a PNG on the Desktop. Record (⌥⌘R, or the
+- **Screenshots and recording.** Save Screenshot (⌘S, or the camera
+  button in the toolbar) puts a PNG on the Desktop. Record (⌘R, or the
   record button) saves the H.264 stream as it arrives to an MP4 on the
   Desktop, without re-encoding; a resolution change continues in a new file.
   Recording needs H.264 video: always on JetKVM and PiKVM, and on VNC when

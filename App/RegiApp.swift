@@ -270,15 +270,14 @@ struct RegiCommands: Commands {
                 Button("Show Connection Stats", action: sessionActions.toggleStats)
                     .keyboardShortcut("i", modifiers: .command)
                 Divider()
-                // ⌥⌘ rather than ⌘S/⌘R: without keyboard lock, a menu
-                // shortcut is a key the host never gets. Not ⌥⌘S: once a
-                // session window has had focus, its menu item loses that
-                // key equivalent (cause unknown; ⌥⌘4 and ⇧⌥⌘S survive).
+                // Without keyboard lock these keys stay here rather than
+                // reaching the host; with it, the host gets them and these
+                // items are a click (or a toolbar button) away.
                 Button("Save Screenshot", action: sessionActions.saveScreenshot)
-                    .keyboardShortcut("4", modifiers: [.command, .option])
+                    .keyboardShortcut("s", modifiers: .command)
                 Button(sessionActions.isRecording ? "Stop Recording" : "Start Recording",
                        action: sessionActions.toggleRecording)
-                    .keyboardShortcut("r", modifiers: [.command, .option])
+                    .keyboardShortcut("r", modifiers: .command)
                     .disabled(!sessionActions.isRecording && !sessionActions.canRecord)
             } else {
                 // Hosts window (or no window) is frontmost — host

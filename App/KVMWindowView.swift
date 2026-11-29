@@ -239,7 +239,7 @@ struct KVMWindowView: View {
             Label("Screenshot", systemImage: "camera")
         }
         .disabled(!session.hasReceivedFirstFrame)
-        .help("Save a screenshot to the Desktop (⌥⌘4)")
+        .help("Save a screenshot to the Desktop (⌘S)")
     }
 
     private var recordButton: some View {
@@ -250,8 +250,8 @@ struct KVMWindowView: View {
                 .foregroundStyle(recording ? .red : .primary)
         }
         .disabled(!recording && !canRecord)
-        .help(recording ? "Stop recording (⌥⌘R)"
-              : canRecord ? "Record the video to the Desktop, without re-encoding (⌥⌘R)"
+        .help(recording ? "Stop recording (⌘R)"
+              : canRecord ? "Record the video to the Desktop, without re-encoding (⌘R)"
               : "Recording needs H.264 video, which this connection isn't sending")
     }
 
