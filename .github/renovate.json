@@ -9,7 +9,7 @@
       "matchDepNames": ["migueldeicaza/SwiftTerm", "SwiftTerm"],
       "groupName": "SwiftTerm",
       "prBodyNotes": [
-        "CI stops at \"Validate plug-in SwiftTermBuildInfoPlugin\" until `.github/swiftpm-trusted-plugins.json` names this version's commit. Review the plugin, click Trust & Enable in Xcode, and copy `~/Library/org.swift.swiftpm/security/plugins.json` over that file."
+        "CI stops at \"Validate plug-in SwiftTermBuildInfoPlugin\" until `.github/swiftpm-trusted-plugins.json` names this version's commit. Review the plugin's changes, then set that file's `fingerprint` to the tag's commit: `git ls-remote https://github.com/migueldeicaza/SwiftTerm refs/tags/v<version>`."
       ]
     }
   ]

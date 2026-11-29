@@ -70,8 +70,8 @@ jobs:
       # This is the record Xcode writes on "Trust & Enable": SwiftTerm's
       # SwiftTermBuildInfoPlugin at the pinned commit, nothing else. Bumping
       # SwiftTerm changes the commit, and the build stops at "Validate
-      # plug-in" until the file is updated (trust it in Xcode, copy
-      # ~/Library/org.swift.swiftpm/security/plugins.json over it).
+      # plug-in" until the file's fingerprint is the new tag's commit:
+      #   git ls-remote https://github.com/migueldeicaza/SwiftTerm refs/tags/v<version>
       - name: Trust SwiftTerm's build plugin
         run: |
           mkdir -p ~/Library/org.swift.swiftpm/security
