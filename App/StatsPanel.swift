@@ -106,7 +106,14 @@ struct StatsPanel: View {
                 rows.append(.init(icon: "display", label: "Video in",
                                   value: error.replacingOccurrences(of: "_", with: " ").capitalized, tint: .red))
             } else {
-                let source = video.source.map { $0 == "hdmi" ? nil : "From OS Services' screen capture" } ?? nil
+                // Firmware `osservices.VideoSource`; absent without OS Services.
+                let source: String? = switch video.source {
+                case "physical": "HDMI"
+                case "guest": "OS Services screen capture"
+                case "switching_to_guest": "Switching to OS Services screen capture"
+                case "switching_to_physical": "Switching to HDMI"
+                default: nil
+                }
                 rows.append(.init(icon: "display", label: "Video in",
                                   value: "\(video.width)×\(video.height) · \(Int(video.fps.rounded())) Hz", note: source))
             }

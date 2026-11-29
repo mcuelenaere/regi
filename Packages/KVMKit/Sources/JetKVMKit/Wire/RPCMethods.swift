@@ -99,8 +99,10 @@ public struct VideoState: Codable, Sendable, Equatable {
     /// True while the host's sender offers shells on `guest-terminal`
     /// channels.
     public let guestTerminal: Bool?
-    /// Where the video comes from: "hdmi", or the OS Services sender's
-    /// screen capture. Absent on firmware without OS Services.
+    /// Where the video comes from (firmware `osservices.VideoSource`):
+    /// "physical" (HDMI), "guest" (the OS Services sender's screen capture),
+    /// or "switching_to_guest" / "switching_to_physical". Absent on firmware
+    /// without OS Services.
     public let source: String?
     /// The OS Services link to the host; absent while the service is off.
     public let osServices: OSServicesStatus?

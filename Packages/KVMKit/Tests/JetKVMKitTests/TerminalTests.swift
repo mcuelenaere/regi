@@ -108,13 +108,13 @@ final class VideoStateOSServicesTests: XCTestCase {
     /// As `os_services.go` sends it, with members Regi doesn't read.
     func testDecodesTheOSServicesStatus() throws {
         let json = #"""
-        {"ready":true,"streaming":1,"width":1920,"height":1080,"fps":60,"source":"hdmi",
+        {"ready":true,"streaming":1,"width":1920,"height":1080,"fps":60,"source":"physical",
          "osServices":{"enabled":true,"sender":{"version":"0.4.2","displays":["Built-in"]},"connected":true,
                        "video":false,"videoRegistered":false,"clipboard":true,"approvalPending":false,"fingerprint":"AB:CD"},
          "guestTerminal":true}
         """#
         let state = try JSONDecoder().decode(VideoState.self, from: Data(json.utf8))
-        XCTAssertEqual(state.source, "hdmi")
+        XCTAssertEqual(state.source, "physical")
         XCTAssertEqual(state.osServices?.connected, true)
         XCTAssertEqual(state.osServices?.sender?.version, "0.4.2")
     }
