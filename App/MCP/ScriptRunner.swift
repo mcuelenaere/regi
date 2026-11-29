@@ -57,7 +57,9 @@ final class ScriptRun: @unchecked Sendable {
     /// The last OCR result, with the frame and region it read.
     var lastOCR: (buffer: CVPixelBuffer, region: CGRect?, value: Value)?
 
-    static let inputOps: Set<String> = ["press", "type", "move", "click", "drag", "scroll"]
+    /// Run one at a time, in the order issued.
+    static let inputOps: Set<String> = ["press", "type", "move", "click", "drag", "scroll",
+                                        "terminal_type", "terminal_press"]
     private let queue = DispatchQueue(label: "app.regi.mcp.script", qos: .userInitiated)
     private let started = Date()
     private let inputOps: AsyncStream<Op>
@@ -532,12 +534,75 @@ final class ScriptRun: @unchecked Sendable {
             }),
           };
 
-          const shell = {
-            run: api(async (command, { timeoutS = 30 } = {}) => {
-              const result = await op("shell", { command: String(command), timeout_s: timeoutS });
-              trace(`shell ${quote(String(command))}: exit ${result.status}`);
-              return result;
+          // Host terminals: the shells in the session's terminal panel. Each
+          // handle remembers where the output of its last type/press starts,
+          // so output() and waitForText() read what that produced.
+          const terminalMatch = (lines, what) => {
+            const found = [];
+            lines.forEach((text, index) => {
+              if (what instanceof RegExp) {
+                what.lastIndex = 0;
+                const m = what.exec(text);
+                if (m) found.push({ text, index, match: Array.from(m) });
+              } else if (plain(text).includes(plain(what))) {
+                found.push({ text, index, match: null });
+              }
+            });
+            return found;
+          };
+          const handle = (id, mark) => {
+            let since = mark;
+            return {
+              id,
+              type: api(async (text) => {
+                since = (await op("terminal_type", { id, text: String(text) })).mark;
+                trace(`terminal ${id}: type ${quote(String(text))}`);
+              }),
+              press: api(async (...args) => {
+                const [chords, { intervalMs = 50 }] = split(args);
+                const list = chords.flat().map(String);
+                if (!list.length) throw new Error('press needs a chord, e.g. t.press("ctrl+c")');
+                since = (await op("terminal_press", { id, chords: list, interval_ms: intervalMs })).mark;
+                trace(`terminal ${id}: press ${list.join(", ")}`);
+              }),
+              text: api(async () => (await op("terminal_text", { id })).lines),
+              mark: api(async () => (await op("terminal_text", { id })).mark),
+              output: api(async ({ since: from = since } = {}) => (await op("terminal_output", { id, since: from })).lines),
+              waitForText: api(async (what, { timeoutS = 30, since: from = since, gone = false } = {}) => {
+                if (!(what instanceof RegExp) && !plain(what)) throw new Error("the text to look for is empty");
+                const begun = Date.now(), deadline = begun + timeoutS * 1000;
+                const waited = () => `${((Date.now() - begun) / 1000).toFixed(1)} s`;
+                for (;;) {
+                  const { lines, ended } = await op("terminal_output", { id, since: from });
+                  const found = terminalMatch(lines, what);
+                  if (!gone && found.length) {
+                    const last = found[found.length - 1];
+                    trace(`terminal ${id}: waitForText ${describe(what)}: ${quote(last.text)} after ${waited()}`);
+                    return last;
+                  }
+                  if (gone && !found.length) {
+                    trace(`terminal ${id}: waitForText ${describe(what)} gone after ${waited()}`);
+                    return null;
+                  }
+                  const tail = () => lines.slice(-15).join("\n");
+                  if (ended) throw new Error(`terminal ${id} ended (${ended}) before ${describe(what)} ${gone ? "disappeared" : "appeared"}. Its last lines:\n${tail()}`);
+                  if (Date.now() >= deadline) {
+                    throw new Error(`waited ${timeoutS} s for ${describe(what)} to ${gone ? "disappear" : "appear"} in terminal ${id}. Its last lines:\n${tail()}`);
+                  }
+                  await native.sleep(100);
+                }
+              }),
+              close: api(async () => { await op("terminal_close", { id }); trace(`terminal ${id}: close`); }),
+            };
+          };
+          const terminal = {
+            list: api(async () => op("terminal_list")),
+            open: api(async () => {
+              const { id, mark } = await op("terminal_open");
+              trace(`terminal ${id}: open`);
+              return handle(id, mark);
             }),
+            get: api(async (id) => handle(Number(id), (await op("terminal_text", { id: Number(id) })).mark)),
           };
 
           const sleep = api(async (ms) => { await native.sleep(Number(ms) || 0); trace(`sleep ${Number(ms) || 0} ms`); });
@@ -565,7 +630,7 @@ final class ScriptRun: @unchecked Sendable {
           const clear = (id) => { timers.delete(id); };
 
           Object.assign(globalThis, {
-            screen, keys, pointer, shell, sleep, log,
+            screen, keys, pointer, terminal, sleep, log,
             console: { log, info: log, warn: log, error: log, debug: log },
             setTimeout: (fn, ms = 0, ...args) => later(fn, ms, args, false),
             setInterval: (fn, ms = 0, ...args) => later(fn, ms, args, true),

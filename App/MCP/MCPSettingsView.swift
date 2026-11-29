@@ -7,7 +7,7 @@ import SwiftUI
 /// needs — the bundled command, nothing more.
 struct MCPSettingsView: View {
     @AppStorage(MCPHost.enabledKey) private var enabled = false
-    @AppStorage(MCPHost.shellEnabledKey) private var shellEnabled = false
+    @AppStorage(MCPHost.terminalsEnabledKey) private var terminalsEnabled = false
     @Environment(\.openWindow) private var openWindow
     @State private var extensionError: String?
 
@@ -23,9 +23,9 @@ struct MCPSettingsView: View {
             }
 
             Section {
-                Toggle("Allow shell commands on hosts", isOn: $shellEnabled)
+                Toggle("Allow scripts to use host terminals", isOn: $terminalsEnabled)
             } footer: {
-                Text("Lets scripts run commands in a shell on a host, as the user logged in there, with nothing on screen to show it. Needs a JetKVM whose host runs OS Services. Every command is listed under Activity.")
+                Text("Lets scripts open shells on a host and type into them, yours included, as the user logged in there. They run in the terminal panel of the session window, where you see everything typed and printed. Needs a JetKVM whose host runs OS Services. Typing is listed under Activity.")
             }
 
             Section {

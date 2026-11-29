@@ -179,6 +179,10 @@ struct SessionActions {
     let canShowControls: Bool
     let toggleControls: () -> Void
     let toggleStats: () -> Void
+    /// The host offers shells (JetKVM with OS Services).
+    let canToggleTerminal: Bool
+    let terminalShown: Bool
+    let toggleTerminal: () -> Void
 }
 
 private struct SessionActionsFocusedValueKey: FocusedValueKey {
@@ -263,6 +267,10 @@ struct RegiCommands: Commands {
                     .disabled(!sessionActions.canShowControls)
                 Button("Show Connection Stats", action: sessionActions.toggleStats)
                     .keyboardShortcut("i", modifiers: .command)
+                Button(sessionActions.terminalShown ? "Hide Terminal" : "Show Terminal",
+                       action: sessionActions.toggleTerminal)
+                    .keyboardShortcut("t", modifiers: .command)
+                    .disabled(!sessionActions.canToggleTerminal && !sessionActions.terminalShown)
             } else {
                 // Hosts window (or no window) is frontmost — host
                 // management. (These belong in File, not Edit.) Add (create)

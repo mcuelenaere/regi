@@ -24,6 +24,11 @@ packages:
   MCP:
     url: https://github.com/modelcontextprotocol/swift-sdk
     exactVersion: 0.12.1
+  # The host terminal's emulator and view (App/TerminalPanel.swift). The
+  # same pin as Packages/KVMKit, which reads its text headlessly.
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm
+    exactVersion: 1.99.3
 
 settingGroups:
   macApp:
@@ -66,6 +71,8 @@ targets:
         product: KVMKit
       - package: MCP
         product: MCP
+      - package: SwiftTerm
+        product: SwiftTerm
       # The stdio relay MCP clients launch, shipped at Contents/MacOS/regi-mcp
       # (TablePlus's tableplus-mcp layout) and signed with the app.
       - target: regi-mcp

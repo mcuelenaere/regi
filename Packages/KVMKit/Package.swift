@@ -16,6 +16,13 @@ let package = Package(
         // off the fork; M152 is current. Only the WebRTC-backed targets
         // pull it in.
         .package(url: "https://github.com/stasel/WebRTC.git", exact: "158.0.0"),
+        // Terminal emulator for OS Services host shells: headless in
+        // JetKVMKit (what scripts read), its view in the App's panel.
+        // Its SwiftTermBuildInfoPlugin (1.19 and up) needs trusting: once
+        // in Xcode, -skipPackagePluginValidation in CI. 1.18 has no plugin
+        // but compiles a Metal shader, which needs Xcode's separately
+        // downloaded Metal toolchain.
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.3"),
     ],
     targets: [
         // Shared abstraction with zero external dependencies: the KVMBackend
@@ -41,6 +48,7 @@ let package = Package(
                 "KVMCore",
                 "KVMWebRTC",
                 .product(name: "WebRTC", package: "WebRTC"),
+                .product(name: "SwiftTerm", package: "SwiftTerm"),
             ]
         ),
 
@@ -65,7 +73,8 @@ let package = Package(
 
         .testTarget(name: "KVMCoreTests", dependencies: ["KVMCore"]),
         .testTarget(name: "KVMWebRTCTests", dependencies: ["KVMWebRTC", "KVMCore"]),
-        .testTarget(name: "JetKVMKitTests", dependencies: ["JetKVMKit", "KVMCore", "KVMWebRTC"]),
+        .testTarget(name: "JetKVMKitTests", dependencies: ["JetKVMKit", "KVMCore", "KVMWebRTC",
+                                                           .product(name: "SwiftTerm", package: "SwiftTerm")]),
         // JetKVMKit dep: WebKeyMapTests cross-checks WebKeyMap against JetKVM's
         // KeyMap to assert both keymaps cover the same kVK keys.
         .testTarget(name: "PiKVMKitTests", dependencies: ["PiKVMKit", "KVMCore", "JetKVMKit"]),

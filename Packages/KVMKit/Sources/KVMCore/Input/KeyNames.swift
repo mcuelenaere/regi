@@ -44,7 +44,7 @@ public enum KeyNames {
     }
 
     /// One character's key on a US layout and whether it needs Shift.
-    public struct Stroke: Equatable, Sendable {
+    public struct Stroke: Hashable, Sendable {
         public let keyCode: UInt16
         public let shift: Bool
     }
@@ -133,6 +133,21 @@ public enum KeyNames {
         }
         return strokes
     }
+
+    /// The character a key types on a US layout, with or without Shift;
+    /// nil for keys that type none (arrows, F-keys, Return).
+    public static func character(for keyCode: UInt16, shift: Bool) -> Character? {
+        typed[Stroke(keyCode: keyCode, shift: shift)]
+    }
+
+    private static let typed: [Stroke: Character] = {
+        var table: [Stroke: Character] = [:]
+        for (character, stroke) in usText where character.isASCII && !character.isWhitespace {
+            table[stroke] = character
+        }
+        table[Stroke(keyCode: 0x31, shift: false)] = " "
+        return table
+    }()
 
     private static let modifiers: [String: UInt16] = [
         "ctrl": 0x3B, "control": 0x3B, "ctl": 0x3B, "controlleft": 0x3B,

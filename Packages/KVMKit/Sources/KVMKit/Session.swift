@@ -84,12 +84,12 @@ public final class Session {
     public func cancelFileDrop(item id: Int) { jetKVM?.cancelFileDrop(item: id) }
 
     /// Whether the host's OS Services sender offers shells (JetKVM).
-    public var canRunShell: Bool { jetKVM?.canRunGuestShell ?? false }
+    public var canOpenTerminal: Bool { jetKVM?.canOpenGuestTerminal ?? false }
 
-    /// Run one command in a new shell on the host, as its desktop user.
-    public func runShell(_ command: String, timeout: Duration) async throws -> GuestShellResult {
-        guard let jetKVM else { throw GuestShellError("shell commands need a JetKVM whose host runs OS Services") }
-        return try await jetKVM.runGuestShell(command, timeout: timeout)
+    /// A new shell on the host, as its desktop user.
+    public func openTerminal() async throws -> GuestTerminal {
+        guard let jetKVM else { throw GuestTerminalError.unavailable }
+        return try await jetKVM.openGuestTerminal()
     }
 
     // MARK: - Power control (backend-agnostic)

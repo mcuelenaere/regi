@@ -78,6 +78,7 @@ jobs:
             -scheme Regi \
             -configuration Debug \
             -destination 'platform=macOS' \
+            -skipPackagePluginValidation \
             CODE_SIGNING_ALLOWED=NO \
             build
 

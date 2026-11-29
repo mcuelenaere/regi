@@ -28,9 +28,9 @@ final class MCPHost {
     static let shared = MCPHost()
 
     static let enabledKey = "RegiMCPServerEnabled"
-    /// Lets scripts run shell commands on hosts (`shell.run`). Separate from
+    /// Lets scripts use host terminals (`terminal.*`). Separate from
     /// `enabledKey`: a shell runs anything as the host's desktop user.
-    static let shellEnabledKey = "RegiMCPShellEnabled"
+    static let terminalsEnabledKey = "RegiMCPTerminalsEnabled"
 
     /// Both paths must match `MCPBridge/main.swift`, which can't import this
     /// target. Tests move them with a `-RegiMCPDirectory` launch argument
@@ -63,6 +63,8 @@ final class MCPHost {
         let id: String
         let windowID: KVMSessionWindowID
         let session: Session
+        /// The window's host shells (terminal panel), for scripts.
+        let terminals: HostTerminals
         let close: () -> Void
         /// Re-runs the window's bandwidth gate; true if that resumed paused video.
         let gate: () -> Bool
@@ -276,7 +278,7 @@ final class MCPHost {
 
     // MARK: - Sessions
 
-    func register(_ windowID: KVMSessionWindowID, session: Session,
+    func register(_ windowID: KVMSessionWindowID, session: Session, terminals: HostTerminals,
                   close: @escaping () -> Void, gate: @escaping () -> Bool) {
         guard !sessions.values.contains(where: { $0.session === session }) else { return }
         let base = "\(windowID.host):\(windowID.port)"
@@ -285,7 +287,8 @@ final class MCPHost {
             number += 1
             id = "\(base)#\(number)"
         }
-        sessions[id] = OpenSession(id: id, windowID: windowID, session: session, close: close, gate: gate)
+        sessions[id] = OpenSession(id: id, windowID: windowID, session: session, terminals: terminals,
+                                   close: close, gate: gate)
     }
 
     func unregister(_ session: Session) {
