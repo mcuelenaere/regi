@@ -17,6 +17,7 @@ private let log = Logger(subsystem: "app.regi.mac", category: "local-renderer")
 public final class LocalVideoRenderer: KVMVideoRenderer {
     public var view: NSView { hostView }
     public var onVideoSizeChanged: ((CGSize) -> Void)?
+    public let encodedVideo: EncodedVideoTap?
 
     private let source: VideoFramePresenter
     private let hostView = FlippedLayerView()
@@ -26,8 +27,9 @@ public final class LocalVideoRenderer: KVMVideoRenderer {
     private var retainedBuffers: [CVPixelBuffer] = []
     private var videoSize: CGSize = .zero
 
-    public init(source: VideoFramePresenter) {
+    public init(source: VideoFramePresenter, encodedVideo: EncodedVideoTap? = nil) {
         self.source = source
+        self.encodedVideo = encodedVideo
 
         hostView.wantsLayer = true
         hostView.layer?.backgroundColor = NSColor.black.cgColor

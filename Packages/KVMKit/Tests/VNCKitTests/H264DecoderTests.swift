@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import XCTest
+import KVMCore
 @testable import VNCKit
 
 final class H264DecoderTests: XCTestCase {
@@ -11,7 +12,7 @@ final class H264DecoderTests: XCTestCase {
             0, 0, 1, 0x68, 0xCC,            // PPS (type 8)
             0, 0, 0, 1, 0x65, 0x01, 0x02,   // IDR slice (type 5)
         ]
-        let nals = H264Decoder.nalUnits(in: data)
+        let nals = H264.nalUnits(in: data)
         XCTAssertEqual(nals.count, 3)
         XCTAssertEqual(nals[0].first! & 0x1F, 7)
         XCTAssertEqual(nals[1].first! & 0x1F, 8)
@@ -21,8 +22,8 @@ final class H264DecoderTests: XCTestCase {
     }
 
     func testNalUnitsEmptyAndNoStartCode() {
-        XCTAssertTrue(H264Decoder.nalUnits(in: []).isEmpty)
-        XCTAssertTrue(H264Decoder.nalUnits(in: [0x01, 0x02, 0x03]).isEmpty) // no start code
+        XCTAssertTrue(H264.nalUnits(in: []).isEmpty)
+        XCTAssertTrue(H264.nalUnits(in: [0x01, 0x02, 0x03]).isEmpty) // no start code
     }
 
     /// Wire parse + graceful handling: a rect whose payload has a VCL slice but

@@ -7,7 +7,10 @@ struct KVMWindowView: View {
     /// The session window is full screen: the toolbar is hidden, so its
     /// controls move to `fullscreenControls`.
     let isFullscreen: Bool
+    /// For the names of screenshots and recordings.
+    let hostName: String
     @Environment(Session.self) private var session
+    @State private var capture = SessionCapture()
     @State private var capturer = KeyboardCapturer()
     @State private var pointerLock = PointerLockManager()
     @State private var hostKey = HostKeyDetector()
@@ -421,8 +424,27 @@ struct KVMWindowView: View {
         .focusedSceneValue(\.sessionActions, SessionActions(
             canShowControls: hasControlCapabilities && controlsReady,
             toggleControls: { showControls.toggle() },
-            toggleStats: { showStats.toggle() }
+            toggleStats: { showStats.toggle() },
+            saveScreenshot: { Task { await capture.saveScreenshot(of: session, host: hostName) } },
+            // Reading hasReceivedFirstFrame re-evaluates this once video flows;
+            // by then the first access unit (if H.264) has been through the tap.
+            canRecord: controlsReady && session.hasReceivedFirstFrame && SessionCapture.canRecord(session),
+            isRecording: capture.recordingSince != nil,
+            toggleRecording: {
+                if capture.recordingSince != nil {
+                    capture.stopRecording()
+                } else {
+                    capture.startRecording(session, host: hostName)
+                }
+            }
         ))
+        .overlay(alignment: .bottomTrailing) {
+            CaptureIndicator(capture: capture).padding(12)
+        }
+        // A recording ends with its connection; a reconnect is a new stream.
+        .onChange(of: controlsReady) { _, connected in
+            if !connected { capture.stopRecording() }
+        }
         .onAppear {
             // Wire capturer event handlers into the same Session methods
             // KVMVideoView calls when the tap isn't installed. Same
@@ -506,6 +528,7 @@ struct KVMWindowView: View {
             capturer.passThrough = running
         }
         .onDisappear {
+            capture.stopRecording()
             capturer.disable()
             pointerLock.disable()
             hostKey.reset()

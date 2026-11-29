@@ -14,13 +14,15 @@ import WebRTC
 public final class WebRTCVideoRenderer: NSObject, KVMVideoRenderer {
     public var view: NSView { metalView }
     public var onVideoSizeChanged: ((CGSize) -> Void)?
+    public let encodedVideo: EncodedVideoTap?
 
     private let track: RTCVideoTrack
     private let metalView = RTCMTLNSVideoView(frame: .zero)
     private let tap = FrameTap()
 
-    public init(track: RTCVideoTrack) {
+    public init(track: RTCVideoTrack, encodedVideo: EncodedVideoTap?) {
         self.track = track
+        self.encodedVideo = encodedVideo
         super.init()
         metalView.translatesAutoresizingMaskIntoConstraints = false
         // Become the delegate so didChangeVideoSize fires and the host can

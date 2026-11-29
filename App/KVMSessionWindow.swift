@@ -52,7 +52,7 @@ struct KVMSessionWindow: View {
         VStack(spacing: 0) {
             ZStack {
                 if isConnectedOrLater {
-                    KVMWindowView(isFullscreen: isFullscreen)
+                    KVMWindowView(isFullscreen: isFullscreen, hostName: sessionID.displayName)
                 }
                 if shouldShowOverlay {
                     ConnectionStatusView(

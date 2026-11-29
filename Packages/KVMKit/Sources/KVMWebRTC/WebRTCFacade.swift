@@ -39,6 +39,8 @@ public enum WebRTCConnectionState: Sendable, Equatable {
 /// `localIceCandidates` stream.
 public actor WebRTCFacade {
     private let factory: RTCPeerConnectionFactory
+    /// The received H.264 before decode, for recording.
+    public nonisolated let encodedVideo = EncodedVideoTap()
     private var peerConnection: RTCPeerConnection?
     private var delegate: PeerDelegate?
     private var hidrpcReliable: RTCDataChannel?
@@ -77,7 +79,7 @@ public actor WebRTCFacade {
         // hardware-accelerated H.264 + H.265 decoders backed by VideoToolbox
         // on Apple platforms — that's what gets us hardware decode "for free".
         let videoEncoderFactory = RTCDefaultVideoEncoderFactory()
-        let videoDecoderFactory = RTCDefaultVideoDecoderFactory()
+        let videoDecoderFactory = TappingDecoderFactory(tap: encodedVideo)
         self.factory = RTCPeerConnectionFactory(
             encoderFactory: videoEncoderFactory,
             decoderFactory: videoDecoderFactory

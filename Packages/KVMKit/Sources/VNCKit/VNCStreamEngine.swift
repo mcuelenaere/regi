@@ -32,7 +32,7 @@ final class VNCStreamEngine: @unchecked Sendable {
     private let zlib = ZlibDecoder()
     private let hextile = HextileDecoder()
     private let zrle = ZRLEDecoder()
-    private let h264 = H264Decoder()
+    private let h264: H264Decoder
     private let stats: VNCStatsCollector
 
     /// Guards partial-update requests once a resize voids the framebuffer.
@@ -60,8 +60,9 @@ final class VNCStreamEngine: @unchecked Sendable {
 
     init(channel: any VNCByteChannel, presenter: VideoFramePresenter,
          width: Int, height: Int, pixelFormat: RFBProtocol.PixelFormat,
-         stats: VNCStatsCollector) {
+         stats: VNCStatsCollector, encodedVideo: EncodedVideoTap? = nil) {
         self.channel = channel
+        self.h264 = H264Decoder(encodedVideo: encodedVideo)
         self.presenter = presenter
         self.framebuffer = VNCFramebuffer(width: width, height: height)
         self.tight = TightDecoder(pixelFormat: pixelFormat)

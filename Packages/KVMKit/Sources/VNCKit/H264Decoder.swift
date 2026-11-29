@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import Foundation
+import KVMCore
 import CoreMedia
 import CoreVideo
 import VideoToolbox
@@ -25,6 +26,11 @@ final class H264Decoder {
     private var pps: [UInt8]?
     private var contextWidth = 0
     private var contextHeight = 0
+    private let encodedVideo: EncodedVideoTap?
+
+    init(encodedVideo: EncodedVideoTap? = nil) {
+        self.encodedVideo = encodedVideo
+    }
 
     private static let resetContext: UInt32 = 0x1
     private static let resetAllContexts: UInt32 = 0x2
@@ -66,9 +72,13 @@ final class H264Decoder {
             contextHeight = rect.height
         }
         guard length > 0 else { return }
+        // ponytail: assumes one full-frame H.264 rect per update, like the
+        // single decoder context does; a rect smaller than the screen would
+        // record as a stream of that rect's size.
+        encodedVideo?.deliver(payload)
 
         // Split the Annex-B stream; cache parameter sets, collect VCL NALs.
-        let nals = Self.nalUnits(in: [UInt8](payload))
+        let nals = H264.nalUnits(in: [UInt8](payload))
         var vcl: [[UInt8]] = []
         var gotNewParams = false
         for nal in nals {
@@ -224,32 +234,6 @@ final class H264Decoder {
             sampleBufferOut: &sampleBuffer)
         guard status == noErr else { return nil }
         return sampleBuffer
-    }
-
-    // MARK: - Annex-B parsing
-
-    /// Split an Annex-B byte stream into NAL units (start codes stripped).
-    static func nalUnits(in data: [UInt8]) -> [ArraySlice<UInt8>] {
-        var units: [ArraySlice<UInt8>] = []
-        let n = data.count
-        func startCodeLength(at p: Int) -> Int? {
-            if p + 4 <= n, data[p] == 0, data[p + 1] == 0, data[p + 2] == 0, data[p + 3] == 1 { return 4 }
-            if p + 3 <= n, data[p] == 0, data[p + 1] == 0, data[p + 2] == 1 { return 3 }
-            return nil
-        }
-        var p = 0
-        var nalStart = -1
-        while p < n {
-            if let sc = startCodeLength(at: p) {
-                if nalStart >= 0, p > nalStart { units.append(data[nalStart..<p]) }
-                p += sc
-                nalStart = p
-            } else {
-                p += 1
-            }
-        }
-        if nalStart >= 0, nalStart < n { units.append(data[nalStart..<n]) }
-        return units
     }
 
     deinit { invalidateSession() }

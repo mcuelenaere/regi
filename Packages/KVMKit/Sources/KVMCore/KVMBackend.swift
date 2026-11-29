@@ -40,6 +40,9 @@ public protocol KVMVideoRenderer: AnyObject {
     /// (screenshots, OCR); the pixel format is whatever the pipeline decodes
     /// to, so convert through CoreImage rather than reading planes directly.
     func latestFrame() -> CVPixelBuffer?
+    /// The H.264 stream before decode, for recording without re-encoding.
+    /// Nil when the pipeline has none.
+    var encodedVideo: EncodedVideoTap? { get }
     /// Stop rendering and release the hookup to the video source.
     func detach()
 }

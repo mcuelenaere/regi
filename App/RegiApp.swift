@@ -179,6 +179,12 @@ struct SessionActions {
     let canShowControls: Bool
     let toggleControls: () -> Void
     let toggleStats: () -> Void
+    let saveScreenshot: () -> Void
+    /// Whether the video arrives as H.264 that can be saved as is; other
+    /// streams (a VNC server on Tight, say) would need re-encoding.
+    let canRecord: Bool
+    let isRecording: Bool
+    let toggleRecording: () -> Void
 }
 
 private struct SessionActionsFocusedValueKey: FocusedValueKey {
@@ -263,6 +269,15 @@ struct RegiCommands: Commands {
                     .disabled(!sessionActions.canShowControls)
                 Button("Show Connection Stats", action: sessionActions.toggleStats)
                     .keyboardShortcut("i", modifiers: .command)
+                Divider()
+                // ⌥⌘ rather than ⌘S/⌘R: without keyboard lock, a menu
+                // shortcut is a key the host never gets.
+                Button("Save Screenshot", action: sessionActions.saveScreenshot)
+                    .keyboardShortcut("s", modifiers: [.command, .option])
+                Button(sessionActions.isRecording ? "Stop Recording" : "Start Recording",
+                       action: sessionActions.toggleRecording)
+                    .keyboardShortcut("r", modifiers: [.command, .option])
+                    .disabled(!sessionActions.isRecording && !sessionActions.canRecord)
             } else {
                 // Hosts window (or no window) is frontmost — host
                 // management. (These belong in File, not Edit.) Add (create)

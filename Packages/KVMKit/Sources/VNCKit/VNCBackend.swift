@@ -26,7 +26,7 @@ public final class VNCBackend: KVMBackend {
     public var videoRenderer: (any KVMVideoRenderer)? { localRenderer }
     // Never reassigned (the presenter is stable), so it needs no observation;
     // `lazy` also isn't allowed on an @Observable stored property.
-    @ObservationIgnored private lazy var localRenderer = LocalVideoRenderer(source: presenter)
+    @ObservationIgnored private lazy var localRenderer = LocalVideoRenderer(source: presenter, encodedVideo: encodedVideo)
     public private(set) var hasReceivedFirstFrame: Bool = false
     public var capabilities: KVMCapabilities {
         KVMCapabilities(clipboardSync: true, pauseResume: true)
@@ -54,6 +54,8 @@ public final class VNCBackend: KVMBackend {
     // Converts decoded BGRA frames to CVPixelBuffers off the main actor and
     // hands them straight to the view's layer — no WebRTC pipeline.
     private let presenter = VideoFramePresenter()
+    /// The H.264 rects (encoding 50) before decode, for recording.
+    private let encodedVideo = EncodedVideoTap()
 
     private var connection: VNCConnection?
     private var engine: VNCStreamEngine?
@@ -168,7 +170,7 @@ public final class VNCBackend: KVMBackend {
             let engine = VNCStreamEngine(
                 channel: conn, presenter: presenter,
                 width: serverInit.width, height: serverInit.height,
-                pixelFormat: .bgra32, stats: stats)
+                pixelFormat: .bgra32, stats: stats, encodedVideo: encodedVideo)
             wireCallbacks(engine)
             self.engine = engine
             frameSize = CGSize(width: serverInit.width, height: serverInit.height)

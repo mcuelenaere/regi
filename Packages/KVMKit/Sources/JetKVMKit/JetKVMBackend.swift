@@ -803,7 +803,7 @@ public final class JetKVMBackend: KVMBackend {
     }
 
     private func attachVideoTrack(_ track: RTCVideoTrack) {
-        videoRenderer = WebRTCVideoRenderer(track: track)
+        videoRenderer = WebRTCVideoRenderer(track: track, encodedVideo: webrtc?.encodedVideo)
     }
 
     /// Called by KVMVideoView when its `RTCVideoViewDelegate` reports
