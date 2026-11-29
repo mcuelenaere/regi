@@ -7,6 +7,7 @@ import SwiftUI
 /// needs — the bundled command, nothing more.
 struct MCPSettingsView: View {
     @AppStorage(MCPHost.enabledKey) private var enabled = false
+    @AppStorage(MCPHost.shellEnabledKey) private var shellEnabled = false
     @Environment(\.openWindow) private var openWindow
     @State private var extensionError: String?
 
@@ -19,6 +20,12 @@ struct MCPSettingsView: View {
                 }
             } footer: {
                 Text("Lets MCP clients such as Claude Code or Cursor see and operate the hosts you open in Regi. Sessions open as ordinary windows, every call is listed under Activity, and while a client runs a script on a host your keyboard and mouse on it are paused.")
+            }
+
+            Section {
+                Toggle("Allow shell commands on hosts", isOn: $shellEnabled)
+            } footer: {
+                Text("Lets scripts run commands in a shell on a host, as the user logged in there, with nothing on screen to show it. Needs a JetKVM whose host runs OS Services. Every command is listed under Activity.")
             }
 
             Section {

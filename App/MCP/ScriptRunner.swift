@@ -532,6 +532,14 @@ final class ScriptRun: @unchecked Sendable {
             }),
           };
 
+          const shell = {
+            run: api(async (command, { timeoutS = 30 } = {}) => {
+              const result = await op("shell", { command: String(command), timeout_s: timeoutS });
+              trace(`shell ${quote(String(command))}: exit ${result.status}`);
+              return result;
+            }),
+          };
+
           const sleep = api(async (ms) => { await native.sleep(Number(ms) || 0); trace(`sleep ${Number(ms) || 0} ms`); });
           const show = (value) => {
             if (typeof value === "string") return value;
@@ -557,7 +565,7 @@ final class ScriptRun: @unchecked Sendable {
           const clear = (id) => { timers.delete(id); };
 
           Object.assign(globalThis, {
-            screen, keys, pointer, sleep, log,
+            screen, keys, pointer, shell, sleep, log,
             console: { log, info: log, warn: log, error: log, debug: log },
             setTimeout: (fn, ms = 0, ...args) => later(fn, ms, args, false),
             setInterval: (fn, ms = 0, ...args) => later(fn, ms, args, true),

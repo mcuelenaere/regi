@@ -70,7 +70,31 @@ enum ScriptOps {
         case "click": return try await click(a, open)
         case "drag": return try await drag(a, open)
         case "scroll": return try await scroll(a, session)
+        case "shell": return try await shell(a, open)
         default: throw Failure("unknown operation \(name)")
+        }
+    }
+
+    // MARK: - Shell
+
+    /// One command in a new shell on the host (JetKVM with OS Services),
+    /// as the host's desktop user. Only when the user allowed it in Settings.
+    private static func shell(_ a: MCPTools.Args, _ open: MCPHost.OpenSession) async throws -> (Value, String?) {
+        guard UserDefaults.standard.bool(forKey: MCPHost.shellEnabledKey) else {
+            throw Failure("shell commands are off; the user can turn them on in Regi ▸ Settings ▸ MCP ▸ Allow shell commands on hosts")
+        }
+        guard open.session.canRunShell else {
+            throw Failure("\(open.id) offers no shell: that needs a JetKVM whose host runs OS Services with its terminal on")
+        }
+        let command = try a.required("command")
+        let timeout = min(max(a.number("timeout_s") ?? 30, 1), 600)
+        do {
+            let result = try await open.session.runShell(command, timeout: .seconds(timeout))
+            return (["output": .string(result.output), "status": .int(result.status)],
+                    "\(command) → exit \(result.status)")
+        } catch let error as GuestShellError {
+            let output = error.output.isEmpty ? "" : ". Output so far: \(error.output.suffix(2000))"
+            throw Failure("\(error.description)\(output)")
         }
     }
 

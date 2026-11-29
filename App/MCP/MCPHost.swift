@@ -28,6 +28,9 @@ final class MCPHost {
     static let shared = MCPHost()
 
     static let enabledKey = "RegiMCPServerEnabled"
+    /// Lets scripts run shell commands on hosts (`shell.run`). Separate from
+    /// `enabledKey`: a shell runs anything as the host's desktop user.
+    static let shellEnabledKey = "RegiMCPShellEnabled"
 
     /// Both paths must match `MCPBridge/main.swift`, which can't import this
     /// target. Tests move them with a `-RegiMCPDirectory` launch argument

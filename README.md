@@ -160,6 +160,7 @@ What a script can call:
 | `screen.snapshot()` | Attaches a JPEG to the reply, optionally with numbered marks on candidate elements. At most 3 per run |
 | `keys.press()`, `keys.type()` | Key chords, and text typed as US-layout keystrokes |
 | `pointer.click()`, `.move()`, `.drag()`, `.scroll()` | A target is text, a regex, an OCR line, an element, or `{x, y}` in framebuffer pixels |
+| `shell.run()` | Runs a command in a shell on the host and returns its output and exit status (JetKVM with OS Services; off unless you allow it, see below) |
 | `sleep()`, `log()` | Pause, and write to the log returned with the result |
 
 How a script runs:
@@ -169,6 +170,12 @@ How a script runs:
 - **Time limit.** 60 s by default, 600 s at most.
 - **Your input is paused.** While a script runs, your own keyboard and mouse
   on that host are paused and the window shows a Stop Script button.
+- **Shell commands.** Off by default, behind their own switch: Settings ▸
+  MCP ▸ Allow shell commands on hosts. `shell.run` opens a shell on the host
+  through OS Services' terminal (JetKVM only), as the user logged in there,
+  and nothing on screen shows it; every command is listed in MCP Activity.
+  Each call is a fresh shell running the command under `sh` with empty stdin,
+  and returns `{output, status}`. macOS and Linux hosts only.
 - **Result.** A script returns `{ok, result, log, elapsed_s}`. A failure
   comes back as `ok: false` with the error, the script line, a timed trace of
   every action, the text on screen and a screenshot of that moment.

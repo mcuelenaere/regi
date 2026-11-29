@@ -185,6 +185,7 @@ enum MCPTools {
                 "kind": .string(open.windowID.kind.displayName), "state": .string(describe(session)),
                 "power_actions": .array(session.availablePowerActions.map { .string($0.rawValue) }),
                 "script_running": .bool(MCPHost.shared.scripts[open.id] != nil),
+                "shell": .bool(session.canRunShell && UserDefaults.standard.bool(forKey: MCPHost.shellEnabledKey)),
             ]
             if let size = ScreenReader.size(of: session) {
                 entry["framebuffer"] = ["width": .int(size.width), "height": .int(size.height)]
@@ -402,7 +403,7 @@ enum MCPTools {
             Tool(name: "list_sessions",
                  description: """
                     Open sessions: id, state, framebuffer size (the pixel space every coordinate uses), available power \
-                    actions, the power LED, and whether a script is running.
+                    actions, the power LED, whether a script is running, and whether run_script's shell.run works there.
                     """,
                  inputSchema: object([:]), annotations: readOnly),
             Tool(name: "screenshot",
@@ -461,6 +462,7 @@ enum MCPTools {
         pointer.move(target, { durationMs = 0 }?)                       // 0 jumps; more glides
         pointer.drag(from, to, { durationMs = 300, button = "left" }?)
         pointer.scroll(dy, dx = 0)                                      // wheel notches at the pointer; dy > 0 scrolls down
+        shell.run(command, { timeoutS = 30 }?): { output, status }    // see Shell below
         sleep(ms)
         log(...values)
 
@@ -499,6 +501,15 @@ enum MCPTools {
         snapshot(label, { marks: candidates }): each box is drawn tagged with its index in marks, so you can \
         pick one by number next call. Elements are detections, not facts: a few miss, a few are spurious, so \
         keep marks to the candidates (a region or a filter), not the whole screen.
+
+        Shell: where list_sessions shows shell: true (a JetKVM whose host runs OS Services, and the user allowed \
+        it), shell.run runs a command in a new shell on the host, as its logged-in desktop user, and returns its \
+        output (stdout and stderr together, colours removed) and exit status. It is sh syntax on macOS and Linux \
+        hosts; Windows hosts aren't supported. Each call is a fresh shell in the home directory, so nothing (cd, \
+        variables) carries over: chain with && or ;. stdin is empty, so a command that asks a question (sudo's \
+        password, a [y/N]) gets no answer: pass flags that skip it. A command still running after timeoutS is \
+        killed and throws, with its output so far. Prefer shell.run over typing into a terminal on screen: it \
+        is faster and returns exact text.
 
         Returns {ok: true, result, log, elapsed_s}, then any snapshots. trace: true adds the trace: one timed \
         line per key press, typing, click (what was asked for and where it landed), wait and snapshot. A script \
