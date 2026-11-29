@@ -62,21 +62,29 @@ struct TerminalPanel: View {
     }
 }
 
-/// The terminal's controls in the status bar: Terminal shows or hides the
-/// panel (the shells keep running), a tab per shell, + for another, and
-/// Close, which ends them all.
+/// The terminal's controls in the status bar. Before the first shell, a
+/// Terminal button opens one. Then the tabs are the control: clicking one
+/// shows that shell, clicking the one already showing hides the panel (the
+/// shells keep running), + opens another, and a tab's × ends its shell.
 struct TerminalBar: View {
     @Environment(HostTerminals.self) private var terminals
 
     var body: some View {
         HStack(spacing: 4) {
-            toggle
-            ForEach(terminals.tabs) { tab in
-                TerminalTab(tab: tab, selected: terminals.isVisible && terminals.selected == tab.id,
-                            select: { terminals.select(tab) },
-                            close: { terminals.close(tab) })
-            }
-            if !terminals.tabs.isEmpty {
+            if terminals.tabs.isEmpty {
+                Button { terminals.toggle() } label: {
+                    HStack(spacing: 5) { Image(systemName: "apple.terminal"); Text("Terminal") }
+                        .padding(.horizontal, 7).padding(.vertical, 2)
+                        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 5))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .help("Open a shell on the host (⌘T)")
+            } else {
+                ForEach(terminals.tabs) { tab in
+                    TerminalTab(tab: tab, selected: terminals.selected == tab.id, panelVisible: terminals.isVisible,
+                                tap: { terminals.tap(tab) }, close: { terminals.close(tab) })
+                }
                 Button {
                     Task { _ = try? await terminals.open(by: .you) }
                 } label: {
@@ -85,62 +93,50 @@ struct TerminalBar: View {
                 .buttonStyle(.borderless)
                 .disabled(!terminals.canOpen || terminals.tabs.filter { $0.ended == nil }.count >= HostTerminals.limit)
                 .help("New shell on the host")
-                Button("Close") { terminals.closeAll() }
-                    .buttonStyle(.borderless)
-                    .help("End every shell and close the terminal")
             }
         }
         .foregroundStyle(.secondary)
-    }
-
-    private var toggle: some View {
-        Button { terminals.toggle() } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "apple.terminal")
-                Text("Terminal")
-                Image(systemName: terminals.isVisible ? "chevron.down" : "chevron.up")
-                    .font(.system(size: 8, weight: .bold))
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.borderless)
-        .foregroundStyle(terminals.isVisible ? Color.white : Color.secondary)
-        .background(terminals.isVisible ? Color.accentColor : .clear, in: RoundedRectangle(cornerRadius: 5))
-        .help(terminals.isVisible ? "Hide the terminal; its shells keep running (⌘T)"
-              : terminals.tabs.isEmpty ? "Open a shell on the host (⌘T)" : "Show the terminal (⌘T)")
     }
 }
 
 private struct TerminalTab: View {
     let tab: HostTerminal
+    /// The panel shows (or, hidden, would show) this tab.
     let selected: Bool
-    let select: () -> Void
+    let panelVisible: Bool
+    let tap: () -> Void
     let close: () -> Void
+
+    private var showing: Bool { selected && panelVisible }
 
     var body: some View {
         HStack(spacing: 4) {
             if tab.opener == .script {
-                Image(systemName: "sparkles").foregroundStyle(.purple)
+                Image(systemName: "sparkles").foregroundStyle(showing ? .white : .purple)
                     .help("Opened by an MCP script")
             }
             // Shells set long titles ("user@host: ~/some/dir"): keep the end.
             Text(verbatim: tab.title.count > 24 ? "…" + tab.title.suffix(23) : tab.title)
                 .lineLimit(1)
-                .foregroundStyle(tab.ended == nil ? .primary : .secondary)
-            Button(action: close) { Image(systemName: "xmark").font(.system(size: 8, weight: .bold)) }
+                .opacity(tab.ended == nil ? 1 : 0.5)
+            if selected {
+                Image(systemName: panelVisible ? "chevron.down" : "chevron.up")
+                    .font(.system(size: 8, weight: .bold))
+            }
+            Button(action: close) { Image(systemName: "xmark").font(.system(size: 7, weight: .bold)) }
                 .buttonStyle(.borderless)
+                .foregroundStyle(showing ? Color.white.opacity(0.8) : Color.secondary)
                 .help("End this shell")
         }
-        .padding(.horizontal, 6)
+        .foregroundStyle(showing ? Color.white : Color.primary.opacity(0.8))
+        .padding(.horizontal, 7)
         .padding(.vertical, 2)
         .fixedSize()
-        .background(selected ? Color.accentColor.opacity(0.2) : Color.primary.opacity(0.05),
+        .background(showing ? Color.accentColor : selected ? Color.accentColor.opacity(0.2) : Color.primary.opacity(0.06),
                     in: RoundedRectangle(cornerRadius: 5))
         .contentShape(Rectangle())
-        .onTapGesture(perform: select)
-        .help(tab.ended.map { "Ended: \($0)" } ?? "Show this shell")
+        .onTapGesture(perform: tap)
+        .help(tab.ended.map { "Ended: \($0)" } ?? (showing ? "Hide the terminal; its shells keep running (⌘T)" : "Show this shell"))
     }
 }
 

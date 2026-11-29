@@ -437,9 +437,7 @@ struct KVMWindowView: View {
             toggleStats: { showStats.toggle() },
             canToggleTerminal: terminals.canOpen || !terminals.tabs.isEmpty,
             terminalShown: terminals.isVisible,
-            toggleTerminal: { terminals.toggle() },
-            hasShells: !terminals.tabs.isEmpty,
-            closeTerminal: { terminals.closeAll() }
+            toggleTerminal: { terminals.toggle() }
         ))
         .onAppear {
             // Wire capturer event handlers into the same Session methods

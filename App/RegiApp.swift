@@ -183,9 +183,6 @@ struct SessionActions {
     let canToggleTerminal: Bool
     let terminalShown: Bool
     let toggleTerminal: () -> Void
-    /// Shells are running, hidden or not.
-    let hasShells: Bool
-    let closeTerminal: () -> Void
 }
 
 private struct SessionActionsFocusedValueKey: FocusedValueKey {
@@ -274,8 +271,6 @@ struct RegiCommands: Commands {
                        action: sessionActions.toggleTerminal)
                     .keyboardShortcut("t", modifiers: .command)
                     .disabled(!sessionActions.canToggleTerminal && !sessionActions.terminalShown)
-                Button("Close Terminal", action: sessionActions.closeTerminal)
-                    .disabled(!sessionActions.hasShells)
             } else {
                 // Hosts window (or no window) is frontmost — host
                 // management. (These belong in File, not Edit.) Add (create)

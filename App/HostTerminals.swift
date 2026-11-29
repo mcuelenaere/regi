@@ -13,8 +13,8 @@ private let log = Logger(subsystem: "app.regi.mac", category: "terminal")
 /// panel drawing it and scripts reading its text.
 ///
 /// No shell runs unseen: hiding the panel keeps the shells running, but
-/// their tabs stay in the status bar; opening one shows the panel; Close and
-/// closing the window end them all.
+/// their tabs stay in the status bar; opening one shows the panel; a tab's ×
+/// ends its shell, and closing the window ends them all.
 @MainActor
 @Observable
 final class HostTerminals {
@@ -61,13 +61,18 @@ final class HostTerminals {
         }
     }
 
-    /// A tab's screen in the panel, showing the panel.
-    func select(_ tab: HostTerminal) {
-        selected = tab.id
-        isVisible = true
+    /// A tab clicked in the status bar: its screen in the panel, or, if the
+    /// panel already shows it, the panel hidden.
+    func tap(_ tab: HostTerminal) {
+        if isVisible, selected == tab.id {
+            isVisible = false
+        } else {
+            selected = tab.id
+            isVisible = true
+        }
     }
 
-    /// Close: ends every shell and the panel with them.
+    /// Ends every shell and the panel with them (the window closing).
     func closeAll() {
         for tab in tabs { tab.close() }
         tabs = []
