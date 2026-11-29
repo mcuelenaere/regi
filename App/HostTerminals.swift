@@ -7,12 +7,14 @@ import OSLog
 
 private let log = Logger(subsystem: "app.regi.mac", category: "terminal")
 
-/// The host shells of one session window, shown as tabs in the terminal
-/// panel. You and MCP scripts share them: each tab's `TerminalView` is the
-/// one emulator both see, the panel drawing it and scripts reading its text.
+/// The host shells of one session window: a tab each in the status bar, the
+/// selected one's screen in the terminal panel above it. You and MCP scripts
+/// share them: each tab's `TerminalView` is the one emulator both see, the
+/// panel drawing it and scripts reading its text.
 ///
-/// No shell runs unseen: opening one shows the panel, and closing the panel
-/// or the window ends them all.
+/// No shell runs unseen: hiding the panel keeps the shells running, but
+/// their tabs stay in the status bar; opening one shows the panel; Close and
+/// closing the window end them all.
 @MainActor
 @Observable
 final class HostTerminals {
@@ -22,7 +24,8 @@ final class HostTerminals {
 
     private(set) var tabs: [HostTerminal] = []
     var selected: HostTerminal.ID?
-    private(set) var isShown = false
+    /// The panel is up. Hidden, the shells keep running.
+    private(set) var isVisible = false
     /// Why the last open failed, shown in the panel until the next one.
     private(set) var openError: String?
     /// While a script runs on the session, its terminals take no keys from
@@ -45,27 +48,37 @@ final class HostTerminals {
 
     var canOpen: Bool { session?.canOpenTerminal == true }
 
-    /// ⌘T: show the panel with a new shell of yours, or close it, ending
-    /// every shell.
+    /// ⌘T: show or hide the panel; with no shell yet, open one of yours.
     func toggle() {
-        if isShown {
-            closeAll()
+        if !tabs.isEmpty {
+            isVisible.toggle()
+        } else if isVisible {
+            // Only an open error on show: dismiss it.
+            isVisible = false
+            openError = nil
         } else {
             Task { _ = try? await open(by: .you) }
         }
     }
 
+    /// A tab's screen in the panel, showing the panel.
+    func select(_ tab: HostTerminal) {
+        selected = tab.id
+        isVisible = true
+    }
+
+    /// Close: ends every shell and the panel with them.
     func closeAll() {
         for tab in tabs { tab.close() }
         tabs = []
         selected = nil
         openError = nil
-        isShown = false
+        isVisible = false
     }
 
     @discardableResult
     func open(by opener: HostTerminal.Opener) async throws -> HostTerminal {
-        isShown = true
+        isVisible = true
         openError = nil
         do {
             guard let session else { throw GuestTerminalError.unavailable }

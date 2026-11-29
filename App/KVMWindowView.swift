@@ -247,9 +247,9 @@ struct KVMWindowView: View {
         Button {
             terminals.toggle()
         } label: {
-            Label(terminals.isShown ? "Close Terminal" : "Terminal", systemImage: "apple.terminal")
+            Label(terminals.isVisible ? "Hide Terminal" : "Terminal", systemImage: "apple.terminal")
         }
-        .help(terminals.isShown ? "Close the host terminal and end its shells (⌘T)" : "Open a shell on the host (⌘T)")
+        .help(terminals.isVisible ? "Hide the terminal; its shells keep running (⌘T)" : "Show the host terminal (⌘T)")
     }
 
     /// Full screen hides the menu bar and toolbar outright, so touching the
@@ -284,7 +284,7 @@ struct KVMWindowView: View {
                     if !MCPHost.shared.connections.isEmpty { MCPAgentMenu() }
                     captureMenu
                     if hasControlCapabilities { controlsButton }
-                    if terminals.canOpen || terminals.isShown { terminalButton }
+                    if terminals.canOpen || !terminals.tabs.isEmpty { terminalButton }
                     statsButton
                     Divider().frame(height: 18)
                     Button {
@@ -435,9 +435,11 @@ struct KVMWindowView: View {
             canShowControls: hasControlCapabilities && controlsReady,
             toggleControls: { showControls.toggle() },
             toggleStats: { showStats.toggle() },
-            canToggleTerminal: terminals.canOpen,
-            terminalShown: terminals.isShown,
-            toggleTerminal: { terminals.toggle() }
+            canToggleTerminal: terminals.canOpen || !terminals.tabs.isEmpty,
+            terminalShown: terminals.isVisible,
+            toggleTerminal: { terminals.toggle() },
+            hasShells: !terminals.tabs.isEmpty,
+            closeTerminal: { terminals.closeAll() }
         ))
         .onAppear {
             // Wire capturer event handlers into the same Session methods

@@ -78,8 +78,8 @@ struct KVMSessionWindow: View {
                     .transition(.opacity)
                 }
             }
-            if isConnectedOrLater && terminals.isShown {
-                TerminalPanel()
+            if isConnectedOrLater && terminals.isVisible {
+                TerminalPanel(isFullscreen: isFullscreen)
             }
             if isConnectedOrLater && !isFullscreen {
                 StatusStrip(showStats: $showStats)
