@@ -59,6 +59,17 @@ public struct DeviceMetadata: Codable, Sendable, Equatable {
         return true
     }
 
+    /// True when scroll goes over HID-RPC 0x04 rather than JSON-RPC
+    /// `wheelReport`. The JetKVM Mini numbers its firmware on its own and
+    /// switched at 0.5.23 (jetkvm/mini#23); upstream switched at 0.5.11
+    /// (jetkvm/kvm#1462).
+    public func wheelUsesHIDRPC(sku: String?) -> Bool {
+        if sku?.hasPrefix("jetkvm-mini") == true {
+            return firmwareIsAtLeast("0.5.23")
+        }
+        return firmwareIsAtLeast("0.5.11")
+    }
+
     private static func parseVersion(_ s: String) -> [Int]? {
         var stripped = s.hasPrefix("v") ? String(s.dropFirst()) : s
         // Drop any pre-release / build-metadata suffix before parsing.

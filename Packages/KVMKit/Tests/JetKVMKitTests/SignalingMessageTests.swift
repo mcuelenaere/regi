@@ -113,6 +113,16 @@ final class SignalingMessageTests: XCTestCase {
         XCTAssertFalse(DeviceMetadata(deviceVersion: "0.5.10").firmwareIsAtLeast("0.5.11"))
     }
 
+    func testWheelPathFollowsSKU() {
+        XCTAssertFalse(DeviceMetadata(deviceVersion: "0.5.20").wheelUsesHIDRPC(sku: "jetkvm-mini-ethernet"))
+        XCTAssertFalse(DeviceMetadata(deviceVersion: "0.5.22").wheelUsesHIDRPC(sku: "jetkvm-mini-wifi"))
+        XCTAssertTrue(DeviceMetadata(deviceVersion: "0.5.23-dev202612011351").wheelUsesHIDRPC(sku: "jetkvm-mini-ethernet"))
+        XCTAssertTrue(DeviceMetadata(deviceVersion: "0.5.23").wheelUsesHIDRPC(sku: "jetkvm-mini-wifi"))
+        XCTAssertTrue(DeviceMetadata(deviceVersion: "0.5.11").wheelUsesHIDRPC(sku: nil))
+        XCTAssertFalse(DeviceMetadata(deviceVersion: "0.5.10").wheelUsesHIDRPC(sku: nil))
+        XCTAssertFalse(DeviceMetadata(deviceVersion: "garbage").wheelUsesHIDRPC(sku: "jetkvm-mini-ethernet"))
+    }
+
     func testFirmwareIsAtLeastIgnoresBuildMetadataSuffix() {
         XCTAssertTrue(DeviceMetadata(deviceVersion: "0.5.9+build7").firmwareIsAtLeast("0.5.9"))
         // `ota.go`'s compiled-in default when the Makefile didn't stamp

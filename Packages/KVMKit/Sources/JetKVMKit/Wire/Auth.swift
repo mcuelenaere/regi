@@ -7,11 +7,16 @@ import Foundation
 /// `isSetup == true` means the device has been initialized with an auth mode
 /// (either `password` or `noPassword`). If `false`, the device is fresh and
 /// requires going through the setup flow before a client can connect.
+///
+/// `sku` is only sent by JetKVM Mini firmware (`jetkvm-mini-ethernet`,
+/// `jetkvm-mini-wifi`); upstream JetKVM omits it.
 public struct DeviceStatus: Codable, Sendable, Equatable {
     public let isSetup: Bool
+    public let sku: String?
 
-    public init(isSetup: Bool) {
+    public init(isSetup: Bool, sku: String? = nil) {
         self.isSetup = isSetup
+        self.sku = sku
     }
 }
 
