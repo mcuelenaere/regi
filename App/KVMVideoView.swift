@@ -131,10 +131,13 @@ final class KVMVideoView: NSView {
         }
     }
 
-    /// Detach the current renderer (e.g. when the session disconnects).
+    /// Take the current renderer's view out of this one. The renderer stays
+    /// hooked to its source: the backend owns it and detaches it on
+    /// teardown. Detaching it here unhooked a WebRTC renderer from its track
+    /// for good, so a view torn down and rebuilt around the same renderer
+    /// (the no-signal card coming and going) never saw a frame again.
     func detach() {
         renderer?.onVideoSizeChanged = nil
-        renderer?.detach()
         renderer?.view.removeFromSuperview()
         renderer = nil
     }
