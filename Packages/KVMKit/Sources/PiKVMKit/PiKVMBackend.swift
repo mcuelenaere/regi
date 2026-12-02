@@ -150,6 +150,8 @@ public final class PiKVMBackend: KVMBackend {
         // Remote video track → UI.
         pumpTasks.append(Task { [weak self] in
             for await track in await webrtc.videoTracks {
+                // The view no longer detaches renderers, so unhook the old one here.
+                self?.videoRenderer?.detach()
                 self?.videoRenderer = WebRTCVideoRenderer(track: track)
             }
         })

@@ -487,8 +487,10 @@ public final class JetKVMBackend: KVMBackend {
 
     /// Input to a sleeping host should wake it, as it would on a local
     /// keyboard. Since 0.5.9 the keyboard/mouse gadgets can't (see
-    /// `wakeHostRPC`), so while the device reports `no_signal` any input
-    /// also sends `wakeHost`. Older firmware wakes on the input itself.
+    /// `wakeHostRPC`), so while the device reports `no_signal` a key, click
+    /// or scroll also sends `wakeHost`. Bare pointer motion doesn't: passing
+    /// the cursor over the window must not wake a host put to sleep on
+    /// purpose. Older firmware wakes on the input itself.
     ///
     /// `wakeHostSender` runs one wake at a time and keeps at most one more
     /// waiting, and each wake holds it for `wakeHostInterval` after its
@@ -514,7 +516,6 @@ public final class JetKVMBackend: KVMBackend {
     /// dropping a stale absolute position is better than queueing it.
     public func sendPointerMotion(normalizedX: Int32, normalizedY: Int32, buttons: MouseButtons) {
         guard hidReady else { return }
-        wakeHostIfAsleep()
         guard pointerThrottler.shouldEmit() else { return }
         sendPointerReport(x: normalizedX, y: normalizedY, buttons: buttons)
     }
@@ -566,7 +567,8 @@ public final class JetKVMBackend: KVMBackend {
     /// active button bit for drag, 0 again for release).
     public func sendMouseRelative(dx: Int8, dy: Int8, buttons: MouseButtons) {
         guard hidReady else { return }
-        wakeHostIfAsleep()
+        // A zero delta is a button change; motion doesn't wake.
+        if dx == 0 && dy == 0 { wakeHostIfAsleep() }
         hidQueue?.enqueue(.mouseReport(dx: dx, dy: dy, buttons: buttons.rawValue))
     }
 
@@ -853,6 +855,8 @@ public final class JetKVMBackend: KVMBackend {
     }
 
     private func attachVideoTrack(_ track: RTCVideoTrack) {
+        // The view no longer detaches renderers, so unhook the old one here.
+        videoRenderer?.detach()
         videoRenderer = WebRTCVideoRenderer(track: track)
     }
 
