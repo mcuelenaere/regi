@@ -291,8 +291,8 @@ public final class VNCBackend: KVMBackend {
         }
         connection = nil
         // Note: we do NOT tear down `localRenderer` here — it's wired to the
-        // stable `presenter` and reused across reconnects. The host view calls
-        // `videoRenderer.detach()` when the window closes.
+        // stable `presenter` and reused across reconnects, and goes away with
+        // this backend.
     }
 
     private func wireCallbacks(_ engine: VNCStreamEngine) {

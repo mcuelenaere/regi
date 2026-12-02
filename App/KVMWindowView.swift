@@ -335,23 +335,31 @@ struct KVMWindowView: View {
         // phase. The overlay only covers the video area then.
         ZStack {
             Color.black.ignoresSafeArea()
-            if let err = videoSignalError {
-                // Device is reporting an HDMI-side problem (cable
-                // loose, host powered off, unsupported mode, …).
-                // Frames won't flow; show the placeholder instead of
-                // leaving the user staring at a black window.
-                NoSignalPlaceholder(error: err)
-            } else if let renderer = session.videoRenderer {
+            // The video view stays up under the no-signal card: it is what
+            // takes the keyboard and mouse, and input is how a sleeping
+            // host gets woken.
+            if let renderer = session.videoRenderer {
                 KVMVideoRepresentable(
                     renderer: renderer,
                     session: session,
                     pointerLocked: pointerLock.state == .enabled,
                     hideCursorOverVideo: hideCursorOverVideo
                 )
-            } else {
+            } else if videoSignalError == nil {
                 ProgressView("Waiting for video…")
                     .controlSize(.large)
                     .foregroundStyle(.white)
+            }
+            if let err = videoSignalError {
+                // Device is reporting an HDMI-side problem (cable
+                // loose, host powered off, unsupported mode, …).
+                // Frames won't flow; show the placeholder instead of
+                // leaving the user staring at a black window.
+                ZStack {
+                    // Clicks and motion outside the card reach the video view.
+                    Color.black.allowsHitTesting(false)
+                    NoSignalPlaceholder(error: err)
+                }
             }
             // Stack of top-of-window banners. Most-severe first.
             VStack(spacing: 8) {
