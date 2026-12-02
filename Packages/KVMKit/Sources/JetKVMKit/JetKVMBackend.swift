@@ -152,7 +152,6 @@ public final class JetKVMBackend: KVMBackend {
     /// ordinary keyboard/mouse input wake the host instead.
     public static let wakeHostMinVersion = "0.5.9"
     static let wakeHostInterval: Duration = .seconds(3)
-    @ObservationIgnored private var lastWakeHost: ContinuousClock.Instant?
 
     private var endpoint: DeviceEndpoint?
     private var http: HTTPClient?
@@ -174,6 +173,9 @@ public final class JetKVMBackend: KVMBackend {
     /// a time with only the newest kept, so two quick copies can't land out
     /// of order. Exists while the RPC channel is ready.
     var guestClipboardSender: LatestValueSender<String>?
+    /// Wakes a sleeping host on input; see `wakeHostIfAsleep`. Exists
+    /// while the RPC channel is ready.
+    private var wakeHostSender: LatestValueSender<Void>?
     private var modifierTracker = ModifierTracker()
     private var pointerThrottler = InputThrottler(interval: .milliseconds(8))
     /// Every frame on the reliable HID-RPC channel (keys, modifiers, pointer,
@@ -486,18 +488,25 @@ public final class JetKVMBackend: KVMBackend {
     /// Input to a sleeping host should wake it, as it would on a local
     /// keyboard. Since 0.5.9 the keyboard/mouse gadgets can't (see
     /// `wakeHostRPC`), so while the device reports `no_signal` any input
-    /// also sends `wakeHost`, at most once per `wakeHostInterval`: a wake
-    /// takes ~600 ms of pulses plus however long the host needs to light
-    /// HDMI back up, and a stream of mouse motion must not queue a stream
-    /// of wakes. Older firmware wakes on the input itself.
+    /// also sends `wakeHost`. Older firmware wakes on the input itself.
+    ///
+    /// `wakeHostSender` runs one wake at a time and keeps at most one more
+    /// waiting, and each wake holds it for `wakeHostInterval` after its
+    /// pulses: a wake takes ~600 ms plus however long the host needs to
+    /// light HDMI back up, and a stream of mouse motion must not turn into
+    /// a stream of wakes.
     private func wakeHostIfAsleep() {
-        guard videoState?.error == "no_signal", rpcReady,
+        guard videoState?.error == "no_signal",
               deviceMetadata?.firmwareIsAtLeast(Self.wakeHostMinVersion) == true else { return }
-        let now = ContinuousClock.now
-        if let last = lastWakeHost, now - last < Self.wakeHostInterval { return }
-        lastWakeHost = now
+        wakeHostSender?.send(())
+    }
+
+    private func wakeHostAndHold() async {
+        // The host may have woken while this one waited its turn.
+        guard videoState?.error == "no_signal" else { return }
         log.info("input while the host shows no signal: waking it")
-        Task { await self.wakeHostRPC() }
+        await wakeHostRPC()
+        try? await Task.sleep(for: Self.wakeHostInterval)
     }
 
     /// Forward continuous mouse motion (mouseMoved / mouseDragged).
@@ -719,7 +728,12 @@ public final class JetKVMBackend: KVMBackend {
                 self.videoPauseSender = nil
                 self.guestClipboardSender?.cancel()
                 self.guestClipboardSender = nil
+                self.wakeHostSender?.cancel()
+                self.wakeHostSender = nil
                 if ready {
+                    self.wakeHostSender = LatestValueSender<Void> { [weak self] in
+                        await self?.wakeHostAndHold()
+                    }
                     self.guestClipboardSender = LatestValueSender<String> { [weak self] text in
                         await self?.pushGuestClipboard(text)
                     }
@@ -1059,6 +1073,8 @@ public final class JetKVMBackend: KVMBackend {
         videoPauseSender = nil
         guestClipboardSender?.cancel()
         guestClipboardSender = nil
+        wakeHostSender?.cancel()
+        wakeHostSender = nil
         videoState = nil
         usbState = nil
         atxState = nil
