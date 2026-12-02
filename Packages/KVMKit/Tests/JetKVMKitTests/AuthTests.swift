@@ -13,6 +13,12 @@ final class AuthTests: XCTestCase {
         XCTAssertEqual(decoded, DeviceStatus(isSetup: true))
     }
 
+    func testDeviceStatusDecodesMiniSKU() throws {
+        let json = #"{"isSetup":true,"factoryResetPending":false,"sku":"jetkvm-mini-ethernet"}"#.data(using: .utf8)!
+        let decoded = try decoder.decode(DeviceStatus.self, from: json)
+        XCTAssertEqual(decoded, DeviceStatus(isSetup: true, sku: "jetkvm-mini-ethernet"))
+    }
+
     func testDeviceStatusDecodesIsSetupFalse() throws {
         let json = #"{"isSetup":false}"#.data(using: .utf8)!
         let decoded = try decoder.decode(DeviceStatus.self, from: json)

@@ -76,6 +76,7 @@ public final class JetKVMBackend: KVMBackend {
     public private(set) var state: State = .idle
     public private(set) var deviceMetadata: DeviceMetadata?
     public private(set) var device: LocalDevice?
+    public private(set) var deviceStatus: DeviceStatus?
     public private(set) var videoRenderer: (any KVMVideoRenderer)?
     /// Distinct from `videoRenderer != nil` — the track is attached
     /// during SDP negotiation (well before frames flow), but actual
@@ -232,6 +233,7 @@ public final class JetKVMBackend: KVMBackend {
         do {
             // 1. Public status check.
             let status = try await http.getDeviceStatus()
+            self.deviceStatus = status
             guard status.isSetup else {
                 log.notice("device /device/status reports isSetup=false")
                 state = .failed("Device not provisioned. Open the web UI to set it up first.")
@@ -569,22 +571,29 @@ public final class JetKVMBackend: KVMBackend {
     /// the reliable HID-RPC channel. The path is picked from the version the
     /// device reported in its metadata; unknown version means JSON-RPC.
     ///
+    /// The JetKVM Mini (`/device/status` `sku` starting with `jetkvm-mini`)
+    /// numbers its firmware on its own: 0.5.20–0.5.22 serve only
+    /// `wheelReport` and silently drop 0x04, and 0.5.23 (jetkvm/mini#23,
+    /// first in 0.5.23-dev) swapped to 0x04 with the same wire format. So a
+    /// Mini switches at 0.5.23, not 0.5.11. See
+    /// `DeviceMetadata.wheelUsesHIDRPC(sku:)`.
+    ///
     /// Known gap: `0.5.11-dev…` builds made between 2026-11-03 and
     /// 2026-11-17 report 0.5.11 but still have JSON-RPC only, so scroll fails
     /// on them. They are dev-channel builds, replaced by the 2026-11-19
     /// pre-release.
     ///
-    /// The JSON-RPC branch (< 0.5.11) bypasses `hidQueue` on purpose: it can't
+    /// The JSON-RPC branch bypasses `hidQueue` on purpose: it can't
     /// be ordered (`JSONRPCClient.call` uses a Task per request, 0.5.10 runs
     /// each message in its own goroutine, and it's another data channel).
     /// Serializing costs a round trip per notch; reordered notches almost
-    /// always point the same way. 0.5.11+ goes through the queue.
+    /// always point the same way. The 0x04 branch goes through the queue.
     ///
     /// Fire-and-forget; failures are logged but not propagated, matching
     /// sendKeypress / sendPointer semantics so call sites don't have to await.
     public func sendWheelReport(wheelY: Int8, wheelX: Int8) {
         if wheelY == 0 && wheelX == 0 { return }
-        if deviceMetadata?.firmwareIsAtLeast("0.5.11") == true {
+        if deviceMetadata?.wheelUsesHIDRPC(sku: deviceStatus?.sku) == true {
             guard hidReady else { return }
             // The wire payload is [deltaY, deltaX].
             hidQueue?.enqueue(.wheelReport(deltaY: wheelY, deltaX: wheelX))
@@ -901,6 +910,7 @@ public final class JetKVMBackend: KVMBackend {
         self.http = http
         do {
             let status = try await http.getDeviceStatus()
+            self.deviceStatus = status
             guard status.isSetup else {
                 state = .failed("Device not provisioned. Open the web UI to set it up first.")
                 return

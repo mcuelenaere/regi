@@ -80,7 +80,8 @@ extension JetKVMBackend {
     // Legacy scroll path for firmware 0.5.9/0.5.10: the `wheelReport`
     // method funnels wheelY/wheelX into the HID gadget's wheel report.
     // 0.5.11 removed it (jetkvm/kvm#1462) in favour of HID-RPC 0x04; see
-    // `sendWheelReport`, which picks the path from the firmware version.
+    // `sendWheelReport`, which picks the path from the firmware version and
+    // SKU (the JetKVM Mini serves this method until its own 0.5.23).
 
     public func sendWheelReportRPC(wheelY: Int8, wheelX: Int8) async throws {
         struct Params: Encodable, Sendable {
