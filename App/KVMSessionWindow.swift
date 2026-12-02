@@ -28,7 +28,11 @@ struct KVMSessionWindow: View {
     /// Mirror of the ControlPanel toggle so we can drive the clipboard sync
     /// manager from this view's lifecycle.
     @AppStorage("RegiClipboardSyncEnabled") private var clipboardSyncEnabled: Bool = false
-    @State private var ownWindow: NSWindow?
+    /// This view's window, held weakly: a strong reference from the view's
+    /// own state would keep the closed window, its view graph and so the
+    /// Session and its backend alive forever.
+    @State private var windowRef = WeakWindow()
+    private var ownWindow: NSWindow? { windowRef.window }
     /// True between this window's didEnterFullScreen and
     /// didExitFullScreen notifications. Drives StatusStrip
     /// suppression and the system-presentation-options hide.
@@ -88,7 +92,7 @@ struct KVMSessionWindow: View {
         .environment(session)
         .environment(terminals)
         .navigationTitle(sessionID.displayName)
-        .background(WindowAccessor(window: $ownWindow))
+        .background(WindowAccessor(ref: windowRef))
         // Expose this session to MCP clients while the window is open.
         // MCPHost calls `gate` when a client starts using this session and
         // when the last client leaves: a client using it counts as someone
@@ -311,30 +315,29 @@ extension KVMSessionWindowID {
     }
 }
 
-/// Resolves the NSWindow hosting the SwiftUI view it's attached to,
-/// publishing the reference back through a Binding. Used by
-/// KVMSessionWindow to scope NSWindow.didEnterFullScreenNotification
+/// Resolves the NSWindow hosting the SwiftUI view it's attached to into
+/// `ref`. Used by KVMSessionWindow to scope NSWindow.didEnterFullScreenNotification
 /// observers to its OWN window — the notification posts for any
 /// app window, but with multiple sessions open we only want to react
 /// when our specific window changes fullscreen state.
 private struct WindowAccessor: NSViewRepresentable {
-    @Binding var window: NSWindow?
+    let ref: WeakWindow
 
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
-        DispatchQueue.main.async {
-            window = view.window
-        }
+        // Not in a window yet.
+        DispatchQueue.main.async { ref.window = view.window }
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
-        if window !== nsView.window {
-            DispatchQueue.main.async {
-                window = nsView.window
-            }
-        }
+        ref.window = nsView.window
     }
+}
+
+@MainActor
+private final class WeakWindow {
+    weak var window: NSWindow?
 }
 
 /// Reference counts how many KVMSessionWindows are currently in
