@@ -151,6 +151,8 @@ public final class JetKVMBackend: KVMBackend {
     /// Minimum firmware with the `wakeHost` RPC. Older firmware lets
     /// ordinary keyboard/mouse input wake the host instead.
     public static let wakeHostMinVersion = "0.5.9"
+    static let wakeHostInterval: Duration = .seconds(3)
+    @ObservationIgnored private var lastWakeHost: ContinuousClock.Instant?
 
     private var endpoint: DeviceEndpoint?
     private var http: HTTPClient?
@@ -345,6 +347,7 @@ public final class JetKVMBackend: KVMBackend {
     /// isn't in the keymap.
     public func sendKeypress(virtualKeyCode keyCode: UInt16, pressed: Bool, source: KeyEventSource) {
         guard hidReady else { return }
+        if pressed { wakeHostIfAsleep() }
         guard let usbHID = KeyMap.virtualKeyToHIDUsageID[keyCode] else { return }
 
         // Cmd-shortcut path, AppKit only: AppKit doesn't deliver
@@ -396,6 +399,7 @@ public final class JetKVMBackend: KVMBackend {
     ///   (kVK_CapsLock 0x39 → USB HID 0x39).
     public func handleFlagsChanged(virtualKeyCode keyCode: UInt16, rawFlags: UInt64, source: KeyEventSource) {
         guard hidReady else { return }
+        wakeHostIfAsleep()
 
         if keyCode == 0x39, let usbHID = KeyMap.virtualKeyToHIDUsageID[keyCode] {
             // Caps Lock toggle. macOS hosts apply a debounce/minimum-hold
@@ -479,11 +483,29 @@ public final class JetKVMBackend: KVMBackend {
         heldNonModifierKeys.removeAll()
     }
 
+    /// Input to a sleeping host should wake it, as it would on a local
+    /// keyboard. Since 0.5.9 the keyboard/mouse gadgets can't (see
+    /// `wakeHostRPC`), so while the device reports `no_signal` any input
+    /// also sends `wakeHost`, at most once per `wakeHostInterval`: a wake
+    /// takes ~600 ms of pulses plus however long the host needs to light
+    /// HDMI back up, and a stream of mouse motion must not queue a stream
+    /// of wakes. Older firmware wakes on the input itself.
+    private func wakeHostIfAsleep() {
+        guard videoState?.error == "no_signal", rpcReady,
+              deviceMetadata?.firmwareIsAtLeast(Self.wakeHostMinVersion) == true else { return }
+        let now = ContinuousClock.now
+        if let last = lastWakeHost, now - last < Self.wakeHostInterval { return }
+        lastWakeHost = now
+        log.info("input while the host shows no signal: waking it")
+        Task { await self.wakeHostRPC() }
+    }
+
     /// Forward continuous mouse motion (mouseMoved / mouseDragged).
     /// Throttled to ~120 Hz at the InputThrottler — under congestion,
     /// dropping a stale absolute position is better than queueing it.
     public func sendPointerMotion(normalizedX: Int32, normalizedY: Int32, buttons: MouseButtons) {
         guard hidReady else { return }
+        wakeHostIfAsleep()
         guard pointerThrottler.shouldEmit() else { return }
         sendPointerReport(x: normalizedX, y: normalizedY, buttons: buttons)
     }
@@ -495,6 +517,7 @@ public final class JetKVMBackend: KVMBackend {
     /// event doesn't get dropped immediately after a click.
     public func sendPointerButtonChange(normalizedX: Int32, normalizedY: Int32, buttons: MouseButtons) {
         guard hidReady else { return }
+        wakeHostIfAsleep()
         pointerThrottler.reset()
         sendPointerReport(x: normalizedX, y: normalizedY, buttons: buttons)
     }
@@ -534,6 +557,7 @@ public final class JetKVMBackend: KVMBackend {
     /// active button bit for drag, 0 again for release).
     public func sendMouseRelative(dx: Int8, dy: Int8, buttons: MouseButtons) {
         guard hidReady else { return }
+        wakeHostIfAsleep()
         hidQueue?.enqueue(.mouseReport(dx: dx, dy: dy, buttons: buttons.rawValue))
     }
 
@@ -593,6 +617,7 @@ public final class JetKVMBackend: KVMBackend {
     /// sendKeypress / sendPointer semantics so call sites don't have to await.
     public func sendWheelReport(wheelY: Int8, wheelX: Int8) {
         if wheelY == 0 && wheelX == 0 { return }
+        wakeHostIfAsleep()
         if deviceMetadata?.wheelUsesHIDRPC(sku: deviceStatus?.sku) == true {
             guard hidReady else { return }
             // The wire payload is [deltaY, deltaX].
