@@ -5,45 +5,63 @@ import AuthenticationServices
 import CryptoKit
 import Foundation
 import OSLog
+import Security
 
 private let log = Logger(subsystem: "app.regi.mac", category: "rdp")
 
 /// Answers the RDP core's Microsoft Entra token requests. It keeps the refresh
-/// token and redeems it for each request. Without one it signs in through the
-/// browser: auth code + PKCE with Windows App's broker redirect, the only
-/// redirect Azure Virtual Desktop's client ID accepts.
+/// token in the Keychain and redeems it for each request, so Regi reconnects
+/// after a relaunch without a browser. Without a token that works it signs in
+/// through the browser: auth code + PKCE with Windows App's broker redirect,
+/// the only redirect Azure Virtual Desktop's client ID accepts.
 @MainActor
 final class EntraTokens: NSObject {
-    // ponytail: in memory only, so each launch signs in again; the Keychain comes with unattended reconnects.
-    private var refreshToken: String?
+    /// Whose token to use: the Windows user, who on Azure Virtual Desktop is the Entra user too.
+    var account = ""
+    /// Refresh tokens by Keychain account, so a failing Keychain still lasts the launch.
+    private var cached: [String: String] = [:]
     private var signIn: ASWebAuthenticationSession?
 
     /// The access token, or nil after logging why there is none.
     func accessToken(for request: RDPCoreSession.TokenRequest) async -> String? {
-        do {
-            let current: String
-            if let refreshToken {
-                current = refreshToken
-            } else {
-                current = try await signInInBrowser(for: request)
+        let key = "\(account) \(Self.trimmed(request.authority))"
+        if let stored = cached[key] ?? RefreshTokens.load(key) {
+            do {
+                return try await redeem(stored, for: request, key: key)
+            } catch is EntraError {
+                // Expired or revoked: sign in again.
+                log.error("Entra refused the stored refresh token; signing in again")
+                cached[key] = nil
+                RefreshTokens.delete(key)
+            } catch {
+                log.error("Entra token: \(error.localizedDescription, privacy: .public)")
+                return nil
             }
-            var form = [
-                ("client_id", request.clientID),
-                ("grant_type", "refresh_token"),
-                ("refresh_token", current),
-                ("scope", request.scope),
-            ]
-            if let claims = request.claims { form.append(("claims", claims)) }
-            if let reqCnf = request.reqCnf { form += [("req_cnf", reqCnf), ("token_type", "pop")] }
-            let reply = try await Self.post(form, to: request.authority)
-            refreshToken = reply.refresh_token ?? current
-            return reply.access_token
+        }
+        do {
+            return try await redeem(signInInBrowser(for: request), for: request, key: key)
         } catch {
-            // Entra refused the token (expired, revoked): sign in again next time.
-            if error is EntraError { refreshToken = nil }
-            log.error("Entra token: \(error.localizedDescription, privacy: .public)")
+            log.error("Entra sign-in: \(error.localizedDescription, privacy: .public)")
             return nil
         }
+    }
+
+    private func redeem(_ refreshToken: String, for request: RDPCoreSession.TokenRequest, key: String) async throws -> String? {
+        var form = [
+            ("client_id", request.clientID),
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refreshToken),
+            ("scope", request.scope),
+        ]
+        if let claims = request.claims { form.append(("claims", claims)) }
+        if let reqCnf = request.reqCnf { form += [("req_cnf", reqCnf), ("token_type", "pop")] }
+        let reply = try await Self.post(form, to: request.authority)
+        let rotated = reply.refresh_token ?? refreshToken
+        if rotated != cached[key] {
+            cached[key] = rotated
+            RefreshTokens.save(rotated, for: key)
+        }
+        return reply.access_token
     }
 
     /// Closes the sign-in window, if one is open.
@@ -160,4 +178,40 @@ extension EntraTokens: ASWebAuthenticationPresentationContextProviding {
 private struct EntraError: LocalizedError {
     let errorDescription: String?
     init(_ message: String) { errorDescription = message }
+}
+
+/// Refresh tokens in the login Keychain, by "<Windows user> <authority>".
+private enum RefreshTokens {
+    static let service = "app.regi.mac.entra-refresh-token"
+
+    static func load(_ account: String) -> String? {
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query(account).merging([
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]) { $1 } as CFDictionary, &item)
+        if status != errSecSuccess && status != errSecItemNotFound {
+            log.error("keychain load of the refresh token failed: OSStatus \(status, privacy: .public)")
+        }
+        return (item as? Data).flatMap { String(data: $0, encoding: .utf8) }
+    }
+
+    static func save(_ token: String, for account: String) {
+        delete(account)
+        let status = SecItemAdd(query(account).merging([
+            kSecValueData as String: Data(token.utf8),
+            kSecAttrSynchronizable as String: false,
+        ]) { $1 } as CFDictionary, nil)
+        if status != errSecSuccess {
+            log.error("keychain save of the refresh token failed: OSStatus \(status, privacy: .public)")
+        }
+    }
+
+    static func delete(_ account: String) {
+        SecItemDelete(query(account) as CFDictionary)
+    }
+
+    private static func query(_ account: String) -> [String: Any] {
+        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service, kSecAttrAccount as String: account]
+    }
 }

@@ -58,6 +58,7 @@ public final class RDPBackend: KVMBackend {
         let generation = generation
         let presenter = presenter
         state = .connecting(.authenticating)
+        tokens.account = endpoint.username ?? ""
         let size = Self.desktopSize()
         core = RDPCoreSession(
             rdpFile: endpoint.connectionFile ?? "",
