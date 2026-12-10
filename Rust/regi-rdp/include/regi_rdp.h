@@ -45,6 +45,16 @@ typedef struct {
 RegiRdpSession *regi_rdp_connect(const char *rdp_file, const char *username, const char *password,
                                  uint16_t width, uint16_t height, RegiRdpCallbacks callbacks);
 
+// Input, sent in call order. Safe to call from any one thread at a time.
+// A key by its PC set-1 scancode; `extended` for the E0-prefixed keys (arrows, right Ctrl and Alt, ...).
+void regi_rdp_key(RegiRdpSession *session, uint8_t scancode, _Bool extended, _Bool down);
+// The pointer at (x, y), each 0...32767 across the desktop, with the buttons now held:
+// bit 0 left, bit 1 right, bit 2 middle. Buttons that changed since the last call are pressed or released
+// there. Ignored before the first frame, whose size the position scales to.
+void regi_rdp_pointer(RegiRdpSession *session, uint16_t x, uint16_t y, uint8_t buttons);
+// Wheel notches at the pointer: positive scrolls up or right.
+void regi_rdp_wheel(RegiRdpSession *session, int8_t vertical, int8_t horizontal);
+
 // Disconnects and waits until no callback runs any more. NULL is ignored.
 void regi_rdp_free(RegiRdpSession *session);
 

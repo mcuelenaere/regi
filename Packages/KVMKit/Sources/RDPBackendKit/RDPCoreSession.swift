@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import Foundation
+import KVMCore
 import RegiRDPCore
 
 /// One session of the Rust RDP core (`Rust/regi-rdp`, documented in `regi_rdp.h`).
@@ -73,6 +74,19 @@ final class RDPCoreSession {
         }
         self.handle = handle
         self.context = context
+    }
+
+    func key(_ scancode: XTScancode, down: Bool) {
+        regi_rdp_key(handle, scancode.code, scancode.extended, down)
+    }
+
+    /// `x` and `y` are 0...32767 across the desktop.
+    func pointer(x: Int32, y: Int32, buttons: MouseButtons) {
+        regi_rdp_pointer(handle, UInt16(clamping: x), UInt16(clamping: y), buttons.intersection([.left, .right, .middle]).rawValue)
+    }
+
+    func wheel(vertical: Int8, horizontal: Int8) {
+        regi_rdp_wheel(handle, vertical, horizontal)
     }
 
     /// Disconnects and waits until no handler runs any more.

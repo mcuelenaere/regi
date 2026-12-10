@@ -8,13 +8,17 @@
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::ptr::{null, null_mut};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering::Relaxed};
 use std::thread::JoinHandle;
 
 use anyhow::Context as _;
 use ironrdp_client::avd::{AvdGatewayChallenge, AvdHostPopTokenRequest, AvdTokenProvider, normalize_oauth_authority};
 use ironrdp_client::config::{Config, ConfigBuilder, MissingField};
 use ironrdp_client::output_channel::output_channel;
-use ironrdp_client::rdp::{RdpClient, RdpInputSender, RdpOutputEvent};
+use ironrdp_client::rdp::{RdpClient, RdpInputEvent, RdpInputSender, RdpOutputEvent};
+use ironrdp_pdu::input::MousePdu;
+use ironrdp_pdu::input::fast_path::{FastPathInputEvent, KeyboardFlags};
+use ironrdp_pdu::input::mouse::PointerFlags;
 use ironrdp_pdu::rdp::capability_sets::MajorPlatformType;
 
 pub const REGI_RDP_CONNECTING: i32 = 0;
@@ -55,7 +59,26 @@ impl RegiRdpCallbacks {
 
 pub struct RegiRdpSession {
     input: RdpInputSender,
+    /// `width << 16 | height` of the latest frame, which pointer positions scale to.
+    size: Arc<AtomicU32>,
+    /// `x << 16 | y` in desktop pixels and the buttons held, as last sent.
+    pointer: AtomicU32,
+    buttons: AtomicU8,
     thread: Option<JoinHandle<()>>,
+}
+
+impl RegiRdpSession {
+    fn send(&self, events: Vec<FastPathInputEvent>) {
+        // ponytail: input is dropped while IronRDP's queue (128 events) is full; that only happens
+        // when the session has stalled.
+        let _ = self.input.try_send(RdpInputEvent::FastPath(events.into()));
+    }
+
+    fn mouse(&self, flags: PointerFlags, wheel: i16) -> FastPathInputEvent {
+        let pointer = self.pointer.load(Relaxed);
+        let (x_position, y_position) = ((pointer >> 16) as u16, pointer as u16);
+        FastPathInputEvent::MouseEvent(MousePdu { flags, number_of_wheel_rotation_units: wheel, x_position, y_position })
+    }
 }
 
 unsafe extern "C" {
@@ -88,6 +111,8 @@ pub unsafe extern "C" fn regi_rdp_connect(
     let (output_sender, mut output) = output_channel(64);
     let client = RdpClient::new(config, output_sender);
     let input = client.input_sender();
+    let size = Arc::new(AtomicU32::new(0));
+    let frame_size = Arc::clone(&size);
     let thread = std::thread::Builder::new().name("regi-rdp".into()).spawn(move || {
         let runtime = match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
             Ok(runtime) => runtime,
@@ -119,13 +144,15 @@ pub unsafe extern "C" fn regi_rdp_connect(
                     RdpOutputEvent::Image { mut buffer, width, height } => {
                         // IronRDP leaves alpha at 0, which Regi's layer would draw transparent.
                         buffer.iter_mut().for_each(|px| *px |= 0xFF00_0000);
+                        frame_size.store(u32::from(width.get()) << 16 | u32::from(height.get()), Relaxed);
                         (callbacks.on_frame)(callbacks.ctx, buffer.as_ptr().cast(), width.get().into(), height.get().into());
                         continue;
                     }
                     RdpOutputEvent::Connected | RdpOutputEvent::AutoReconnected => (REGI_RDP_CONNECTED, None),
                     RdpOutputEvent::AutoReconnecting { .. } => (REGI_RDP_CONNECTING, Some("reconnecting".to_owned())),
                     RdpOutputEvent::ConnectionFailure(error) => (REGI_RDP_DISCONNECTED, Some(error.to_string())),
-                    RdpOutputEvent::Terminated(reason) => (REGI_RDP_DISCONNECTED, Some(format!("{reason:?}"))),
+                    RdpOutputEvent::Terminated(Ok(reason)) => (REGI_RDP_DISCONNECTED, Some(reason.to_string())),
+                    RdpOutputEvent::Terminated(Err(error)) => (REGI_RDP_DISCONNECTED, Some(error.to_string())),
                     _ => continue,
                 };
                 if next != state || message.is_some() {
@@ -139,7 +166,13 @@ pub unsafe extern "C" fn regi_rdp_connect(
         });
     });
     match thread {
-        Ok(thread) => Box::into_raw(Box::new(RegiRdpSession { input, thread: Some(thread) })),
+        Ok(thread) => Box::into_raw(Box::new(RegiRdpSession {
+            input,
+            size,
+            pointer: AtomicU32::new(0),
+            buttons: AtomicU8::new(0),
+            thread: Some(thread),
+        })),
         Err(error) => {
             callbacks.state(REGI_RDP_DISCONNECTED, Some(&error.to_string()));
             null_mut()
@@ -159,6 +192,60 @@ pub unsafe extern "C" fn regi_rdp_free(session: *mut RegiRdpSession) {
     session.input.request_close();
     if let Some(thread) = session.thread.take() {
         let _ = thread.join();
+    }
+}
+
+/// # Safety
+/// `session` comes from `regi_rdp_connect` and isn't freed yet, or is NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn regi_rdp_key(session: *const RegiRdpSession, scancode: u8, extended: bool, down: bool) {
+    // SAFETY: see above.
+    let Some(session) = (unsafe { session.as_ref() }) else { return };
+    let mut flags = KeyboardFlags::empty();
+    flags.set(KeyboardFlags::EXTENDED, extended);
+    flags.set(KeyboardFlags::RELEASE, !down);
+    session.send(vec![FastPathInputEvent::KeyboardEvent(flags, scancode)]);
+}
+
+/// # Safety
+/// `session` comes from `regi_rdp_connect` and isn't freed yet, or is NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn regi_rdp_pointer(session: *const RegiRdpSession, x: u16, y: u16, buttons: u8) {
+    // SAFETY: see above.
+    let Some(session) = (unsafe { session.as_ref() }) else { return };
+    let size = session.size.load(Relaxed);
+    let (width, height) = (size >> 16, size & 0xFFFF);
+    if width == 0 || height == 0 {
+        return;
+    }
+    let scale = |n: u16, pixels: u32| u32::from(n.min(32767)) * (pixels - 1) / 32767;
+    session.pointer.store(scale(x, width) << 16 | scale(y, height), Relaxed);
+    let mut events = vec![session.mouse(PointerFlags::MOVE, 0)];
+    let changed = session.buttons.swap(buttons, Relaxed) ^ buttons;
+    for (bit, flag) in [(1, PointerFlags::LEFT_BUTTON), (2, PointerFlags::RIGHT_BUTTON), (4, PointerFlags::MIDDLE_BUTTON_OR_WHEEL)] {
+        if changed & bit != 0 {
+            let down = if buttons & bit != 0 { PointerFlags::DOWN } else { PointerFlags::empty() };
+            events.push(session.mouse(flag | down, 0));
+        }
+    }
+    session.send(events);
+}
+
+/// # Safety
+/// `session` comes from `regi_rdp_connect` and isn't freed yet, or is NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn regi_rdp_wheel(session: *const RegiRdpSession, vertical: i8, horizontal: i8) {
+    // SAFETY: see above.
+    let Some(session) = (unsafe { session.as_ref() }) else { return };
+    let mut events = Vec::new();
+    for (notches, flag) in [(vertical, PointerFlags::VERTICAL_WHEEL), (horizontal, PointerFlags::HORIZONTAL_WHEEL)] {
+        // One event of 120 units (WHEEL_DELTA) per notch, at most 8.
+        for _ in 0..notches.unsigned_abs().min(8) {
+            events.push(session.mouse(flag, if notches > 0 { 120 } else { -120 }));
+        }
+    }
+    if !events.is_empty() {
+        session.send(events);
     }
 }
 
@@ -251,5 +338,46 @@ fn scope_with_suffix(resource: &str, suffix: &str) -> String {
         trimmed.to_owned()
     } else {
         format!("{trimmed}/{suffix}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pointer_scales_to_the_frame_and_presses_only_changed_buttons() {
+        let (input, mut sent) = RdpInputSender::channel(8);
+        let session = RegiRdpSession {
+            input,
+            size: Arc::new(AtomicU32::new(1280 << 16 | 800)),
+            pointer: AtomicU32::new(0),
+            buttons: AtomicU8::new(0),
+            thread: None,
+        };
+        let mouse = |flags, wheel, x, y| {
+            FastPathInputEvent::MouseEvent(MousePdu { flags, number_of_wheel_rotation_units: wheel, x_position: x, y_position: y })
+        };
+        let mut next = || match sent.try_recv() {
+            Ok(RdpInputEvent::FastPath(events)) => events.to_vec(),
+            other => panic!("{other:?}"),
+        };
+
+        // SAFETY: a live session.
+        unsafe { regi_rdp_pointer(&session, 32767, 16384, 0b001) };
+        assert_eq!(next(), [
+            mouse(PointerFlags::MOVE, 0, 1279, 399),
+            mouse(PointerFlags::LEFT_BUTTON | PointerFlags::DOWN, 0, 1279, 399),
+        ]);
+        // SAFETY: a live session.
+        unsafe { regi_rdp_pointer(&session, 0, 0, 0b010) };
+        assert_eq!(next(), [
+            mouse(PointerFlags::MOVE, 0, 0, 0),
+            mouse(PointerFlags::LEFT_BUTTON, 0, 0, 0),
+            mouse(PointerFlags::RIGHT_BUTTON | PointerFlags::DOWN, 0, 0, 0),
+        ]);
+        // SAFETY: a live session.
+        unsafe { regi_rdp_wheel(&session, -2, 0) };
+        assert_eq!(next(), [mouse(PointerFlags::VERTICAL_WHEEL, -120, 0, 0); 2]);
     }
 }

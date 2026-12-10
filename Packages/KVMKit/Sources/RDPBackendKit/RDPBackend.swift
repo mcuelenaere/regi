@@ -27,6 +27,9 @@ public final class RDPBackend: KVMBackend {
     @ObservationIgnored private var core: RDPCoreSession?
     /// Bumped by every connect and disconnect, so callbacks from an older core are dropped.
     @ObservationIgnored private var generation = 0
+    /// Keys and modifiers held down, to drop OS auto-repeat and release them on focus loss.
+    @ObservationIgnored private var heldKeys: Set<UInt16> = []
+    @ObservationIgnored private var heldModifiers: Set<UInt16> = []
 
     public init() {}
 
@@ -94,6 +97,8 @@ public final class RDPBackend: KVMBackend {
     private func teardown() async {
         generation += 1
         tokens.cancelSignIn()
+        heldKeys.removeAll()
+        heldModifiers.removeAll()
         guard let core else { return }
         self.core = nil
         // Off the main actor: closing waits for the core's callbacks, and a
@@ -111,14 +116,59 @@ public final class RDPBackend: KVMBackend {
 
     // MARK: - Input and video gate
 
-    // Not wired to the core yet: the session is view-only.
-    public func sendKeypress(virtualKeyCode: UInt16, pressed: Bool, source: KeyEventSource) {}
-    public func handleFlagsChanged(virtualKeyCode: UInt16, rawFlags: UInt64, source: KeyEventSource) {}
-    public func releaseAllHeldModifiers() {}
-    public func sendPointerMotion(normalizedX: Int32, normalizedY: Int32, buttons: MouseButtons) {}
-    public func sendPointerButtonChange(normalizedX: Int32, normalizedY: Int32, buttons: MouseButtons) {}
+    // Keys go as scancodes, so Windows applies its own layout. Held keys and
+    // modifiers are tracked as VNCBackend does; see the comments there.
+    public func sendKeypress(virtualKeyCode keyCode: UInt16, pressed: Bool, source _: KeyEventSource) {
+        if pressed {
+            // Windows repeats a held key itself.
+            guard heldKeys.insert(keyCode).inserted else { return }
+        } else {
+            heldKeys.remove(keyCode)
+        }
+        key(keyCode, down: pressed)
+    }
+
+    public func handleFlagsChanged(virtualKeyCode keyCode: UInt16, rawFlags: UInt64, source _: KeyEventSource) {
+        let pressed: Bool
+        if let bit = ModifierTracker.deviceFlagBit(forKeyCode: keyCode) {
+            pressed = rawFlags & bit != 0
+            guard pressed != heldModifiers.contains(keyCode) else { return }
+        } else {
+            pressed = !heldModifiers.contains(keyCode)
+        }
+        if pressed { heldModifiers.insert(keyCode) } else { heldModifiers.remove(keyCode) }
+        key(keyCode, down: pressed)
+    }
+
+    public func releaseAllHeldModifiers() {
+        let held = heldModifiers.union(heldKeys)
+        heldModifiers.removeAll()
+        heldKeys.removeAll()
+        held.forEach { key($0, down: false) }
+    }
+
+    private func key(_ keyCode: UInt16, down: Bool) {
+        guard let scancode = XTScancode.byVirtualKeyCode[keyCode] else { return }
+        core?.key(scancode, down: down)
+    }
+
+    public func sendPointerMotion(normalizedX: Int32, normalizedY: Int32, buttons: MouseButtons) {
+        core?.pointer(x: normalizedX, y: normalizedY, buttons: buttons)
+    }
+
+    public func sendPointerButtonChange(normalizedX: Int32, normalizedY: Int32, buttons: MouseButtons) {
+        core?.pointer(x: normalizedX, y: normalizedY, buttons: buttons)
+    }
+
+    // ponytail: pointer lock (relative motion) does nothing yet; a Windows
+    // desktop takes absolute positions. Fold deltas into a position, as
+    // VNCBackend does, if relative mode turns out to be needed.
     public func sendMouseRelative(dx: Int8, dy: Int8, buttons: MouseButtons) {}
-    public func sendWheelReport(wheelY: Int8, wheelX: Int8) {}
+
+    public func sendWheelReport(wheelY: Int8, wheelX: Int8) {
+        core?.wheel(vertical: wheelY, horizontal: wheelX)
+    }
+
     // The core can't pause the stream; frames keep coming while hidden.
     public func pauseVideo() {}
     public func resumeVideo() {}

@@ -21,3 +21,12 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
 serde_json = "1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
+
+# The same rev plus one fix: without it IronRDP asks every AVD session host for the admin session,
+# which Windows refuses ("The requested session access is denied"). Drop this once
+# https://github.com/Devolutions/IronRDP/pull/2701 is in the rev above.
+[patch."https://github.com/Devolutions/IronRDP"]
+ironrdp-client = { git = "https://github.com/mcuelenaere/IronRDP", rev = "4acd0dcbd537424a9ddfc68ec7622d718d2fc1d0" }
+ironrdp-pdu = { git = "https://github.com/mcuelenaere/IronRDP", rev = "4acd0dcbd537424a9ddfc68ec7622d718d2fc1d0" }
+ironrdp-propertyset = { git = "https://github.com/mcuelenaere/IronRDP", rev = "4acd0dcbd537424a9ddfc68ec7622d718d2fc1d0" }
+ironrdp-rdpfile = { git = "https://github.com/mcuelenaere/IronRDP", rev = "4acd0dcbd537424a9ddfc68ec7622d718d2fc1d0" }
