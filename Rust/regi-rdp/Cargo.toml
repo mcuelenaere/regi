@@ -1,0 +1,23 @@
+[package]
+name = "regi-rdp"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+# IronRDP's AVD and Entra support is on git master only; bump the rev deliberately.
+[dependencies]
+ironrdp-client = { git = "https://github.com/Devolutions/IronRDP", rev = "530d84343191e7778375c031d5dd926f70c903ff", features = ["rustls", "gateway", "entra-auth"] }
+ironrdp-pdu = { git = "https://github.com/Devolutions/IronRDP", rev = "530d84343191e7778375c031d5dd926f70c903ff" }
+ironrdp-propertyset = { git = "https://github.com/Devolutions/IronRDP", rev = "530d84343191e7778375c031d5dd926f70c903ff" }
+ironrdp-rdpfile = { git = "https://github.com/Devolutions/IronRDP", rev = "530d84343191e7778375c031d5dd926f70c903ff" }
+anyhow = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
+
+[dev-dependencies]
+serde_json = "1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
