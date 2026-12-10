@@ -1,0 +1,4 @@
+module RegiRDPCore {
+    header "regi_rdp.h"
+    export *
+}

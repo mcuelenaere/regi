@@ -68,10 +68,30 @@ let package = Package(
         // VNC backend: RFB 3.8 over TCP, locally decoded. No WebRTC.
         .target(name: "VNCKit", dependencies: ["KVMCore"]),
 
+        // The RDP core (Rust/regi-rdp over IronRDP), prebuilt and not checked
+        // in: run scripts/build-rdp-core.sh first, which needs Rust.
+        .binaryTarget(name: "RegiRDPCore", path: "Binaries/RegiRDPCore.xcframework"),
+
+        // RDP backend, including Azure Virtual Desktop with Microsoft Entra ID.
+        // Not named RDPKit: that is steelbrain/RDPKit's module, our fallback.
+        .target(
+            name: "RDPBackendKit",
+            dependencies: ["KVMCore", "RegiRDPCore"],
+            // What the core's Rust dependencies link against
+            // (`cargo rustc -- --print native-static-libs`).
+            linkerSettings: [
+                .linkedFramework("CoreFoundation"),
+                .linkedFramework("Security"),
+                .linkedFramework("SystemConfiguration"),
+                .linkedLibrary("iconv"),
+                .linkedLibrary("z"),
+            ]
+        ),
+
         // Umbrella: the device-agnostic Session façade + re-exports.
         .target(
             name: "KVMKit",
-            dependencies: ["KVMCore", "KVMWebRTC", "JetKVMKit", "PiKVMKit", "VNCKit"]
+            dependencies: ["KVMCore", "KVMWebRTC", "JetKVMKit", "PiKVMKit", "VNCKit", "RDPBackendKit"]
         ),
 
         .testTarget(name: "KVMCoreTests", dependencies: ["KVMCore"]),
@@ -82,5 +102,6 @@ let package = Package(
         // KeyMap to assert both keymaps cover the same kVK keys.
         .testTarget(name: "PiKVMKitTests", dependencies: ["PiKVMKit", "KVMCore", "JetKVMKit"]),
         .testTarget(name: "VNCKitTests", dependencies: ["VNCKit", "KVMCore"]),
+        .testTarget(name: "RDPBackendKitTests", dependencies: ["RDPBackendKit"]),
     ]
 )

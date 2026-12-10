@@ -29,3 +29,4 @@ build/
 
 ## Rust
 /Rust/*/target/
+/Packages/KVMKit/Binaries/
