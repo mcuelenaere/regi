@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 import SwiftUI
+import UniformTypeIdentifiers
 import KVMKit
 
 /// Add/edit dialog for a SavedHost. Same form for both — the
@@ -13,7 +14,8 @@ import KVMKit
 /// either a URL ("https://kvm.local:8443") or a bare hostname
 /// ("kvm.local") and we parse it on save. The bare-hostname path
 /// defaults to http/80 for JetKVM and https/443 for PiKVM (KVMD is
-/// TLS by default). PiKVM also needs a login username.
+/// TLS by default). PiKVM also needs a login username. RDP takes its
+/// address from an imported .rdp file, plus the Windows user.
 struct HostFormSheet: View {
     enum Mode {
         case add
@@ -32,6 +34,9 @@ struct HostFormSheet: View {
     @State private var username: String
     /// VNC-over-TLS (VeNCrypt) opt-in. PiKVM's kvmd-vnc requires it.
     @State private var vncTLS: Bool
+    @State private var rdpFile: String?
+    @State private var importingRDPFile = false
+    @State private var importError: String?
     @State private var showDeleteConfirmation = false
 
     init(
@@ -49,12 +54,14 @@ struct HostFormSheet: View {
             _kind = State(initialValue: .jetKVM)
             _username = State(initialValue: "admin")
             _vncTLS = State(initialValue: false)
+            _rdpFile = State(initialValue: nil)
         case .edit(let existing):
             _name = State(initialValue: existing.name)
             _urlText = State(initialValue: existing.urlString)
             _kind = State(initialValue: existing.kind)
             _username = State(initialValue: existing.username)
             _vncTLS = State(initialValue: existing.kind == .vnc && existing.useTLS)
+            _rdpFile = State(initialValue: existing.rdpFile)
         }
     }
 
@@ -82,16 +89,21 @@ struct HostFormSheet: View {
             // Plain RFB over TCP on the conventional 5900. TLS isn't supported
             // (VeNCrypt is out of scope), so a typed https:// is dropped on save.
             return SavedHost.parse(urlText, defaultPort: 5900)
+        case .rdp:
+            return rdpFile.flatMap(RDPFile.address(in:)).map { ($0.host, $0.port, false) }
         }
     }
 
-    private var canSave: Bool { parsed != nil }
+    private var canSave: Bool {
+        parsed != nil && (kind != .rdp || !username.trimmingCharacters(in: .whitespaces).isEmpty)
+    }
 
     private var addressPrompt: Text {
         switch kind {
         case .jetKVM: return Text(verbatim: "https://kvm.local or kvm.local")
         case .piKVM: return Text(verbatim: "https://pikvm.local or pikvm.local")
         case .vnc: return Text(verbatim: "vm-host.local:5900")
+        case .rdp: return Text(verbatim: "")
         }
     }
 
@@ -105,14 +117,26 @@ struct HostFormSheet: View {
                     Text(verbatim: "JetKVM").tag(DeviceKind.jetKVM)
                     Text(verbatim: "PiKVM").tag(DeviceKind.piKVM)
                     Text(verbatim: "VNC").tag(DeviceKind.vnc)
+                    Text(verbatim: "RDP").tag(DeviceKind.rdp)
                 }
                 .pickerStyle(.segmented)
                 TextField("Name (optional)", text: $name, prompt: Text("My desktop"))
                     .textFieldStyle(.roundedBorder)
-                TextField("Address", text: $urlText, prompt: addressPrompt)
-                    .textFieldStyle(.roundedBorder)
-                    .autocorrectionDisabled()
-                    .textContentType(.URL)
+                if kind == .rdp {
+                    LabeledContent("Connection") {
+                        Button(rdpFile == nil ? "Import .rdp File…" : "Replace .rdp File…") {
+                            importingRDPFile = true
+                        }
+                    }
+                    TextField("Windows user", text: $username, prompt: Text(verbatim: "DOMAIN\\user"))
+                        .textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled()
+                } else {
+                    TextField("Address", text: $urlText, prompt: addressPrompt)
+                        .textFieldStyle(.roundedBorder)
+                        .autocorrectionDisabled()
+                        .textContentType(.URL)
+                }
                 if kind == .piKVM {
                     TextField("Username", text: $username, prompt: Text(verbatim: "admin"))
                         .textFieldStyle(.roundedBorder)
@@ -133,7 +157,11 @@ struct HostFormSheet: View {
                     .foregroundStyle(.secondary)
             }
 
-            if !urlText.isEmpty, parsed == nil {
+            if kind == .rdp, let importError {
+                Text(importError)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            } else if kind != .rdp, !urlText.isEmpty, parsed == nil {
                 Text("Enter a hostname or http(s) URL.")
                     .font(.caption)
                     .foregroundStyle(.red)
@@ -142,7 +170,7 @@ struct HostFormSheet: View {
                 // notice if they typed "https://" but actually wanted
                 // plain http (or vice-versa). VNC has no scheme (plain TCP),
                 // so show bare host:port there.
-                Text(verbatim: kind == .vnc
+                Text(verbatim: kind == .vnc || kind == .rdp
                      ? "→ \(parsed.host):\(parsed.port)"
                      : "→ \(parsed.useTLS ? "https" : "http")://\(parsed.host):\(parsed.port)")
                     .font(.caption)
@@ -170,6 +198,16 @@ struct HostFormSheet: View {
         }
         .padding(28)
         .frame(minWidth: 420)
+        .fileImporter(
+            isPresented: $importingRDPFile,
+            allowedContentTypes: [UTType(filenameExtension: "rdp"), UTType(filenameExtension: "rdpw")].compactMap { $0 }
+        ) { result in
+            importRDPFile(result)
+        }
+        .onChange(of: kind) {
+            // PiKVM's default user means nothing on Windows.
+            if kind == .rdp, username == "admin" { username = "" }
+        }
         .alert(
             "Delete \(deleteTitle)?",
             isPresented: $showDeleteConfirmation
@@ -189,13 +227,33 @@ struct HostFormSheet: View {
         return ""
     }
 
+    /// Keeps the file's text; the host's address and default name come from it.
+    private func importRDPFile(_ result: Result<URL, Error>) {
+        do {
+            let url = try result.get()
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            guard let text = RDPFile.text(of: try Data(contentsOf: url)), RDPFile.address(in: text) != nil else {
+                importError = String(localized: "This file has no server address (full address).")
+                return
+            }
+            rdpFile = text
+            importError = nil
+            if name.trimmingCharacters(in: .whitespaces).isEmpty {
+                name = url.deletingPathExtension().lastPathComponent
+            }
+        } catch {
+            importError = error.localizedDescription
+        }
+    }
+
     private func save() {
         guard let parsed else { return }
         let trimmedName = name.trimmingCharacters(in: .whitespaces)
         let trimmedUser = username.trimmingCharacters(in: .whitespaces)
-        // VNC keeps the username as typed (empty = no Plain auth); other kinds
+        // VNC and RDP keep the username as typed (empty = no Plain auth for VNC); other kinds
         // default to PiKVM's stock `admin`.
-        let resolvedUser = kind == .vnc ? trimmedUser : (trimmedUser.isEmpty ? "admin" : trimmedUser)
+        let resolvedUser = kind == .vnc || kind == .rdp ? trimmedUser : (trimmedUser.isEmpty ? "admin" : trimmedUser)
         // VNC encryption is the explicit VeNCrypt/TLS toggle; other kinds take
         // TLS from the parsed scheme.
         let useTLS = kind == .vnc ? vncTLS : parsed.useTLS
@@ -207,7 +265,8 @@ struct HostFormSheet: View {
             port: parsed.port,
             useTLS: useTLS,
             kind: kind,
-            username: resolvedUser
+            username: resolvedUser,
+            rdpFile: kind == .rdp ? rdpFile : nil
         )
         onSave(saved)
         dismiss()

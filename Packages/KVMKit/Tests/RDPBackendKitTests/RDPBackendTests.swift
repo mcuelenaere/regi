@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import KVMCore
+import RDPKit
+import XCTest
+@testable import RDPBackendKit
+
+final class RDPBackendTests: XCTestCase {
+    @MainActor
+    func testRefusesRDPFileWithoutAddress() async {
+        let backend = RDPBackend()
+        let endpoint = DeviceEndpoint(
+            host: "",
+            port: 3389,
+            kind: .rdp,
+            username: "user",
+            connectionFile: "screen mode id:i:1\n"
+        )
+        await backend.connect(endpoint: endpoint, password: "secret")
+        guard case .failed(let reason) = backend.state else {
+            return XCTFail("expected .failed state, got \(backend.state)")
+        }
+        XCTAssertTrue(reason.contains("server address"), reason)
+    }
+
+    func testPointerScalesToFrameAndPressesOnlyChangedButtons() {
+        let mapper = RDPPointerMapper()
+        // Ignored before the first frame establishes a desktop size.
+        XCTAssertTrue(mapper.pointer(normalizedX: 100, normalizedY: 100, buttons: .left).isEmpty)
+
+        mapper.setFrameSize(width: 1280, height: 800)
+
+        XCTAssertEqual(
+            mapper.pointer(normalizedX: 32767, normalizedY: 16384, buttons: .left),
+            [
+                .pointerMove(x: 1279, y: 399),
+                .pointerButton(button: .left, isDown: true, x: 1279, y: 399),
+            ]
+        )
+
+        XCTAssertEqual(
+            mapper.pointer(normalizedX: 0, normalizedY: 0, buttons: .right),
+            [
+                .pointerMove(x: 0, y: 0),
+                .pointerButton(button: .left, isDown: false, x: 0, y: 0),
+                .pointerButton(button: .right, isDown: true, x: 0, y: 0),
+            ]
+        )
+
+        XCTAssertEqual(
+            mapper.wheel(vertical: -2, horizontal: 0),
+            [
+                .verticalWheel(rotation: -120, x: 0, y: 0),
+                .verticalWheel(rotation: -120, x: 0, y: 0),
+            ]
+        )
+
+        // Wheel caps at 8 notches and does not trap on Int8.min.
+        let maxDown = mapper.wheel(vertical: Int8.min, horizontal: 10)
+        XCTAssertEqual(maxDown.count, 16)
+        XCTAssertEqual(Array(maxDown.prefix(8)), Array(repeating: .verticalWheel(rotation: -120, x: 0, y: 0), count: 8))
+        XCTAssertEqual(Array(maxDown.suffix(8)), Array(repeating: .horizontalWheel(rotation: 120, x: 0, y: 0), count: 8))
+    }
+
+    func testClipboardTextCrossesWithEachSidesLineEndings() {
+        XCTAssertEqual(RDPClipboardText.toWindows("a\nb\r\nc"), "a\r\nb\r\nc")
+        XCTAssertEqual(RDPClipboardText.fromWindows("x\r\ny\0"), "x\ny")
+        XCTAssertEqual(RDPClipboardText.fromWindows("café\r\n日本語\r\nline 3"), "café\n日本語\nline 3")
+    }
+}

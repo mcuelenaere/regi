@@ -32,6 +32,9 @@ public struct DeviceEndpoint: Sendable, Hashable {
     /// ignores this; PiKVM requires it (defaults to `admin` at the
     /// App layer). `nil` for the JetKVM path.
     public let username: String?
+    /// The text of the .rdp file an RDP host was imported from; the backend
+    /// connects with it. Nil for other kinds.
+    public let connectionFile: String?
 
     public init(
         host: String,
@@ -39,7 +42,8 @@ public struct DeviceEndpoint: Sendable, Hashable {
         useTLS: Bool = false,
         allowSelfSignedCertificate: Bool = false,
         kind: DeviceKind = .jetKVM,
-        username: String? = nil
+        username: String? = nil,
+        connectionFile: String? = nil
     ) {
         self.host = host
         self.port = port
@@ -47,6 +51,7 @@ public struct DeviceEndpoint: Sendable, Hashable {
         self.allowSelfSignedCertificate = allowSelfSignedCertificate
         self.kind = kind
         self.username = username
+        self.connectionFile = connectionFile
     }
 
     public func httpURL(path: String, queryItems: [URLQueryItem]? = nil) -> URL {

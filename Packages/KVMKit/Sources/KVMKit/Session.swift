@@ -6,6 +6,7 @@ import KVMCore
 import JetKVMKit
 import PiKVMKit
 import VNCKit
+import RDPBackendKit
 import Observation
 import OSLog
 
@@ -69,11 +70,12 @@ public final class Session {
         await jetKVM?.wakeHostRPC()
     }
 
-    /// The text-only clipboard: VNC's, or a JetKVM's OS Services one while
+    /// The text-only clipboard: VNC's, RDP's, or a JetKVM's OS Services one while
     /// it is available.
     /// The App-layer `TextClipboardSyncManager` binds to it.
     public var textClipboard: TextClipboard? {
         if let vnc = backend as? VNCBackend { return vnc.textClipboard }
+        if let rdp = backend as? RDPBackend { return rdp.textClipboard }
         return jetKVM?.textClipboard.isAvailable == true ? jetKVM?.textClipboard : nil
     }
 
@@ -154,6 +156,10 @@ public final class Session {
             return b
         case .vnc:
             let b = (backend as? VNCBackend) ?? VNCBackend()
+            backend = b
+            return b
+        case .rdp:
+            let b = (backend as? RDPBackend) ?? RDPBackend()
             backend = b
             return b
         }

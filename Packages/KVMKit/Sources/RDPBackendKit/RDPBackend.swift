@@ -1,0 +1,619 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+import AppKit
+import CoreGraphics
+import CoreImage
+import CoreVideo
+import Foundation
+import KVMCore
+import Observation
+import OSLog
+import RDPKit
+import RDPKitAVD
+
+private let log = Logger(subsystem: "app.regi.mac", category: "rdp")
+
+/// Remote Desktop backend for hosts imported from a .rdp file, built on
+/// `RDPKit` and `RDPKitAVD`. Azure Virtual Desktop hosts sign in to the
+/// gateway with Microsoft Entra (`EntraTokens`) and to Windows with the
+/// password. Frames arrive decoded via `RDPFrameDecodeQueue` and are presented
+/// locally through `VideoFramePresenter`, as VNC's are.
+/// Reached through `Session` for `DeviceKind.rdp`.
+@MainActor
+@Observable
+public final class RDPBackend: KVMBackend {
+    public private(set) var state: KVMState = .idle
+    public var videoRenderer: (any KVMVideoRenderer)? { renderer }
+    @ObservationIgnored private lazy var renderer = LocalVideoRenderer(source: presenter)
+    public private(set) var hasReceivedFirstFrame = false
+    public var capabilities: KVMCapabilities { KVMCapabilities(clipboardSync: true) }
+    /// Text copy and paste through the host's clipboard.
+    public let textClipboard = TextClipboard()
+    // ponytail: no stats yet; the panel shows dashes.
+    public var latestStats: ConnectionStats? { nil }
+    public var statsHistory: [ConnectionStats] { [] }
+
+    private let presenter = VideoFramePresenter()
+    @ObservationIgnored private let tokens = EntraTokens()
+    @ObservationIgnored private var activeRun: ActiveRun?
+    @ObservationIgnored private var inputSession: RDPInputSession?
+    @ObservationIgnored private var clipboardSession: RDPClipboardSession?
+    @ObservationIgnored private let pointerMapper = RDPPointerMapper()
+    /// Bumped by every connect, reconnect, and disconnect, so callbacks from an older run are dropped.
+    @ObservationIgnored private var generation = 0
+    /// Keys and modifiers held down, to drop OS auto-repeat and release them on focus loss.
+    @ObservationIgnored private var heldKeys: Set<UInt16> = []
+    @ObservationIgnored private var heldModifiers: Set<UInt16> = []
+    /// Last local clipboard text (with macOS `\n` endings), re-published after reconnect.
+    @ObservationIgnored private var localClipboardText: String?
+    /// The host's clipboard text, as last copied there or written by a script.
+    @ObservationIgnored private var remoteClipboardText: String?
+
+    // Reconnect bookkeeping, mirroring VNCBackend.
+    @ObservationIgnored private var lastEndpoint: DeviceEndpoint?
+    @ObservationIgnored private var lastPassword: String?
+    @ObservationIgnored private var hasBeenConnectedThisSession = false
+    @ObservationIgnored private var reconnectAttempt = 0
+    @ObservationIgnored private var reconnectTask: Task<Void, Never>?
+    @ObservationIgnored private var autoReconnectCookie: RDPAutoReconnectCookie?
+
+    public init() {
+        textClipboard.supportsUTF8 = true
+        textClipboard.onLocalText = { [weak self] text in
+            guard let self else { return }
+            guard let text, !text.isEmpty else {
+                self.localClipboardText = nil
+                return
+            }
+            self.localClipboardText = text
+            self.clipboardSession?.publishLocalUnicodeText(RDPClipboardText.toWindows(text))
+        }
+        textClipboard.onReadRemote = { [weak self] in self?.remoteClipboardText }
+        textClipboard.onWriteRemote = { [weak self] text in
+            guard let self, let clipboardSession, case .connected = state else {
+                throw ClipboardError("not connected")
+            }
+            self.localClipboardText = text
+            clipboardSession.publishLocalUnicodeText(RDPClipboardText.toWindows(text))
+            self.remoteClipboardText = text
+        }
+    }
+
+    public func connect(endpoint: DeviceEndpoint, password: String?) async {
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        reconnectAttempt = 0
+        hasBeenConnectedThisSession = false
+        autoReconnectCookie = nil
+        await teardown()
+        guard let password, !password.isEmpty else {
+            state = .awaitingPassword
+            return
+        }
+        lastEndpoint = endpoint
+        lastPassword = password
+        let generation = self.generation
+        await establish(endpoint: endpoint, password: password, generation: generation)
+    }
+
+    public func disconnect() async {
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        reconnectAttempt = 0
+        hasBeenConnectedThisSession = false
+        autoReconnectCookie = nil
+        await teardown()
+        state = .idle
+    }
+
+    public func markFirstFrameReceived() {
+        hasReceivedFirstFrame = true
+    }
+
+    private func establish(endpoint: DeviceEndpoint, password: String, generation: Int) async {
+        if case .reconnecting = state {
+            // Keep `.reconnecting(attempt:)` visible while re-brokering.
+        } else {
+            state = .connecting(.authenticating)
+        }
+
+        let username = endpoint.username ?? ""
+        tokens.account = username
+        let size = Self.desktopSize()
+        let cookie = autoReconnectCookie
+
+        let prepared: RDPAVDPreparedConnection
+        do {
+            prepared = try await RDPAVDConnection.prepare(
+                rdpFileText: endpoint.connectionFile ?? "",
+                username: username,
+                password: password,
+                desktopWidth: size.width,
+                desktopHeight: size.height,
+                clientName: "Regi",
+                autoReconnectCookie: cookie,
+                tokenProvider: { [weak self] request in
+                    guard let self else {
+                        throw RDPAVDError.tokenUnavailable("RDP backend was deallocated")
+                    }
+                    guard let token = await self.accessToken(for: request, generation: generation) else {
+                        throw RDPAVDError.tokenUnavailable("no Microsoft Entra token for \(request.scope): sign in again")
+                    }
+                    return token
+                }
+            )
+        } catch {
+            guard generation == self.generation else { return }
+            handleConnectFailure(error.localizedDescription)
+            return
+        }
+
+        guard generation == self.generation else { return }
+
+        let cancellation = RDPConnectionCancellation()
+        let presenter = self.presenter
+        let pointerMapper = self.pointerMapper
+        let converter = RDPFrameConverter()
+        let pinErrorBox = LockedBox<RDPAVDError?>(nil)
+
+        let decodeQueue = RDPFrameDecodeQueue(
+            shouldCancel: { cancellation.isCancelled },
+            onDecoded: { presentation, _, _, _ in
+                converter.present(presentation, to: presenter, pointerMapper: pointerMapper)
+            },
+            onDecodeFailed: { _, message in
+                log.warning("RDP frame decode failed: \(message, privacy: .public)")
+            }
+        )
+
+        let finished = DispatchSemaphore(value: 0)
+        let run = ActiveRun(cancellation: cancellation, decodeQueue: decodeQueue, finished: finished)
+        activeRun = run
+
+        let certHandler = prepared.makeCertificateHandler(cancellation: cancellation) { pinError in
+            pinErrorBox.value = pinError
+        }
+
+        let configuration = prepared.configuration
+        Thread.detachNewThread { [weak self] in
+            let report = RDPSessionClient().run(
+                configuration: configuration,
+                onGraphicsFrame: { frame in
+                    try decodeQueue.submitAndWait(
+                        frame,
+                        receivedAt: Date(),
+                        shouldContinue: { !cancellation.isCancelled }
+                    ).requirePresented()
+                },
+                onInputReady: { session in
+                    Task { @MainActor [weak self] in
+                        self?.inputBecameReady(session, generation: generation)
+                    }
+                },
+                onClipboardReady: { session in
+                    Task { @MainActor [weak self] in
+                        self?.clipboardBecameReady(session, generation: generation)
+                    }
+                },
+                onClipboardText: { text, _ in
+                    let normalized = RDPClipboardText.fromWindows(text)
+                    Task { @MainActor [weak self] in
+                        self?.remoteCopied(normalized, generation: generation)
+                    }
+                },
+                onCertificate: certHandler,
+                cancellation: cancellation
+            )
+            decodeQueue.cancel()
+            finished.signal()
+            let pinError = pinErrorBox.value
+            Task { @MainActor [weak self] in
+                self?.sessionEnded(report: report, pinError: pinError, generation: generation)
+            }
+        }
+    }
+
+    private func inputBecameReady(_ session: RDPInputSession, generation: Int) {
+        guard generation == self.generation else { return }
+        inputSession = session
+        hasBeenConnectedThisSession = true
+        reconnectAttempt = 0
+        state = .connected
+        textClipboard.isAvailable = clipboardSession != nil || state == .connected
+    }
+
+    private func clipboardBecameReady(_ session: RDPClipboardSession, generation: Int) {
+        guard generation == self.generation else { return }
+        clipboardSession = session
+        textClipboard.isAvailable = true
+        let awaitingRemote = session.startFetchingRemoteCopies()
+        if !awaitingRemote, let local = localClipboardText, !local.isEmpty {
+            session.publishLocalUnicodeText(RDPClipboardText.toWindows(local))
+        }
+    }
+
+    private func remoteCopied(_ text: String, generation: Int) {
+        guard generation == self.generation else { return }
+        remoteClipboardText = text
+        textClipboard.onRemoteText?(text)
+    }
+
+    private func sessionEnded(report: RDPConnectionReport, pinError: RDPAVDError?, generation: Int) {
+        guard generation == self.generation else { return }
+        if let cookie = report.rdpAutoReconnectCookie {
+            autoReconnectCookie = cookie
+        }
+        activeRun = nil
+        inputSession = nil
+        clipboardSession = nil
+        heldKeys.removeAll()
+        heldModifiers.removeAll()
+        pointerMapper.reset()
+        textClipboard.isAvailable = false
+        remoteClipboardText = nil
+
+        if let pinError {
+            // Certificate pin mismatch is terminal: never auto-reconnect.
+            state = .failed(pinError.localizedDescription)
+            return
+        }
+        let reason = report.error ?? "Disconnected"
+        if hasBeenConnectedThisSession {
+            log.info("RDP session ended after connecting (\(reason, privacy: .public)); scheduling reconnect")
+            scheduleReconnect()
+        } else {
+            state = .failed(reason)
+        }
+    }
+
+    private func handleConnectFailure(_ message: String) {
+        if hasBeenConnectedThisSession {
+            scheduleReconnect()
+        } else {
+            state = .failed(message)
+        }
+    }
+
+    /// Exponential backoff: 1, 2, 4, 8, 16, capped at 30 s. Mirrors `VNCBackend`.
+    private func scheduleReconnect() {
+        guard let endpoint = lastEndpoint, let password = lastPassword else {
+            state = .failed("Connection lost")
+            return
+        }
+        reconnectAttempt += 1
+        let backoff = min(30, 1 << min(reconnectAttempt - 1, 4))
+        log.info("scheduling RDP reconnect attempt \(self.reconnectAttempt, privacy: .public) in \(backoff, privacy: .public)s")
+        state = .reconnecting(attempt: reconnectAttempt)
+        reconnectTask?.cancel()
+        reconnectTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(backoff))
+            guard let self, !Task.isCancelled else { return }
+            self.generation += 1
+            let generation = self.generation
+            await self.establish(endpoint: endpoint, password: password, generation: generation)
+        }
+    }
+
+    private func accessToken(for request: RDPAVDTokenRequest, generation: Int) async -> String? {
+        guard generation == self.generation else { return nil }
+        return await tokens.accessToken(for: request)
+    }
+
+    private func teardown() async {
+        generation += 1
+        tokens.cancelSignIn()
+        heldKeys.removeAll()
+        heldModifiers.removeAll()
+        pointerMapper.reset()
+        inputSession = nil
+        clipboardSession = nil
+        textClipboard.isAvailable = false
+        remoteClipboardText = nil
+        guard let run = activeRun else { return }
+        activeRun = nil
+        // Off the main actor: cancelling waits for the session thread, and a
+        // redirect token request may have been waiting for the main actor.
+        await Task.detached {
+            run.stopAndWait()
+        }.value
+    }
+
+    /// Set before connecting, because resizing afterwards forced a reconnect
+    /// on AVD: the main screen's size in points, so a full-screen window shows
+    /// the desktop 1:1.
+    private static func desktopSize() -> (width: UInt16, height: UInt16) {
+        let screen = NSScreen.main?.frame.size ?? CGSize(width: 1920, height: 1080)
+        return (UInt16(clamping: Int(screen.width) / 4 * 4), UInt16(clamping: Int(screen.height)))
+    }
+
+    // MARK: - Input and video gate
+
+    // Keys go as scancodes, so Windows applies its own layout. Held keys and
+    // modifiers are tracked as VNCBackend does; see the comments there.
+    public func sendKeypress(virtualKeyCode keyCode: UInt16, pressed: Bool, source _: KeyEventSource) {
+        if pressed {
+            // Windows repeats a held key itself.
+            guard heldKeys.insert(keyCode).inserted else { return }
+        } else {
+            heldKeys.remove(keyCode)
+        }
+        key(keyCode, down: pressed)
+    }
+
+    public func handleFlagsChanged(virtualKeyCode keyCode: UInt16, rawFlags: UInt64, source _: KeyEventSource) {
+        let pressed: Bool
+        if let bit = ModifierTracker.deviceFlagBit(forKeyCode: keyCode) {
+            pressed = rawFlags & bit != 0
+            guard pressed != heldModifiers.contains(keyCode) else { return }
+        } else {
+            pressed = !heldModifiers.contains(keyCode)
+        }
+        if pressed { heldModifiers.insert(keyCode) } else { heldModifiers.remove(keyCode) }
+        key(keyCode, down: pressed)
+    }
+
+    public func releaseAllHeldModifiers() {
+        let held = heldModifiers.union(heldKeys)
+        heldModifiers.removeAll()
+        heldKeys.removeAll()
+        held.forEach { key($0, down: false) }
+    }
+
+    private func key(_ keyCode: UInt16, down: Bool) {
+        guard let scancode = XTScancode.byVirtualKeyCode[keyCode] else { return }
+        inputSession?.send(.keyboard(
+            scancode: RDPKeyboardScancode(code: UInt16(scancode.code), isExtended: scancode.extended),
+            isReleased: !down
+        ))
+    }
+
+    public func sendPointerMotion(normalizedX: Int32, normalizedY: Int32, buttons: MouseButtons) {
+        let events = pointerMapper.pointer(normalizedX: normalizedX, normalizedY: normalizedY, buttons: buttons)
+        if !events.isEmpty {
+            inputSession?.send(events)
+        }
+    }
+
+    public func sendPointerButtonChange(normalizedX: Int32, normalizedY: Int32, buttons: MouseButtons) {
+        let events = pointerMapper.pointer(normalizedX: normalizedX, normalizedY: normalizedY, buttons: buttons)
+        if !events.isEmpty {
+            inputSession?.send(events)
+        }
+    }
+
+    // ponytail: pointer lock (relative motion) does nothing yet; a Windows
+    // desktop takes absolute positions.
+    public func sendMouseRelative(dx: Int8, dy: Int8, buttons: MouseButtons) {}
+
+    public func sendWheelReport(wheelY: Int8, wheelX: Int8) {
+        let events = pointerMapper.wheel(vertical: wheelY, horizontal: wheelX)
+        if !events.isEmpty {
+            inputSession?.send(events)
+        }
+    }
+
+    // RDPKit cannot pause the stream; frames keep coming while hidden.
+    public func pauseVideo() {}
+    public func resumeVideo() {}
+}
+
+// MARK: - Active session handle
+
+private final class ActiveRun: @unchecked Sendable {
+    private let cancellation: RDPConnectionCancellation
+    private let decodeQueue: RDPFrameDecodeQueue
+    private let finished: DispatchSemaphore
+
+    init(cancellation: RDPConnectionCancellation, decodeQueue: RDPFrameDecodeQueue, finished: DispatchSemaphore) {
+        self.cancellation = cancellation
+        self.decodeQueue = decodeQueue
+        self.finished = finished
+    }
+
+    func stopAndWait() {
+        cancellation.cancel()
+        decodeQueue.cancel()
+        finished.wait()
+    }
+}
+
+private final class LockedBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: Value
+
+    init(_ value: Value) {
+        storage = value
+    }
+
+    var value: Value {
+        get { lock.withLock { storage } }
+        set { lock.withLock { storage = newValue } }
+    }
+}
+
+// MARK: - Frame presentation (serial on RDPFrameDecodeQueue)
+
+/// Converts decoded `CVImageBuffer`s to opaque 32-bit BGRA rows and hands the
+/// top-left `frame.width`×`frame.height` region to `VideoFramePresenter`.
+/// Only accessed on `RDPFrameDecodeQueue`'s serial queue.
+private final class RDPFrameConverter: @unchecked Sendable {
+    private lazy var ciContext = CIContext()
+    private var scratchBGRA: [UInt32] = []
+
+    func present(
+        _ presentation: RDPDecodedFramePresentation,
+        to presenter: VideoFramePresenter,
+        pointerMapper: RDPPointerMapper
+    ) {
+        let pixelBuffer = presentation.imageBuffer
+        let bufferWidth = CVPixelBufferGetWidth(pixelBuffer)
+        let bufferHeight = CVPixelBufferGetHeight(pixelBuffer)
+        let width = min(Int(presentation.frame.width), bufferWidth)
+        let height = min(Int(presentation.frame.height), bufferHeight)
+        guard width > 0, height > 0 else { return }
+
+        let pixelCount = width * height
+        if scratchBGRA.count < pixelCount {
+            scratchBGRA = [UInt32](repeating: 0, count: pixelCount)
+        }
+        let dstBytesPerRow = width * 4
+
+        if CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA {
+            CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
+            guard let srcBase = CVPixelBufferGetBaseAddress(pixelBuffer) else { return }
+            let srcBytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
+            guard srcBytesPerRow >= dstBytesPerRow else { return }
+
+            scratchBGRA.withUnsafeMutableBytes { dstBuffer in
+                guard let dstBase = dstBuffer.baseAddress else { return }
+                for row in 0 ..< height {
+                    let srcRow = srcBase.advanced(by: row * srcBytesPerRow).assumingMemoryBound(to: UInt32.self)
+                    let dstRow = dstBase.advanced(by: row * dstBytesPerRow).assumingMemoryBound(to: UInt32.self)
+                    for col in 0 ..< width {
+                        // Force alpha to 0xFF (little-endian BGRA high byte) so transparent
+                        // XRGB pixels from RDP codecs never render see-through on CALayer.
+                        dstRow[col] = srcRow[col] | 0xFF00_0000
+                    }
+                }
+            }
+        } else {
+            // VideoToolbox direct H.264 surfaces can arrive as NV12 (420v/420f);
+            // convert the top-left frame rect into 32BGRA via Core Image.
+            scratchBGRA.withUnsafeMutableBytes { dstBuffer in
+                guard let dstBase = dstBuffer.baseAddress else { return }
+                let ciImage = CIImage(cvImageBuffer: pixelBuffer)
+                let bounds = CGRect(
+                    x: 0,
+                    y: CGFloat(bufferHeight - height),
+                    width: CGFloat(width),
+                    height: CGFloat(height)
+                )
+                ciContext.render(
+                    ciImage,
+                    toBitmap: dstBase,
+                    rowBytes: dstBytesPerRow,
+                    bounds: bounds,
+                    format: .BGRA8,
+                    colorSpace: CGColorSpaceCreateDeviceRGB()
+                )
+                let pixels = dstBase.assumingMemoryBound(to: UInt32.self)
+                for i in 0 ..< pixelCount {
+                    pixels[i] |= 0xFF00_0000
+                }
+            }
+        }
+
+        pointerMapper.setFrameSize(width: width, height: height)
+        scratchBGRA.withUnsafeBytes { raw in
+            presenter.present(
+                source: UnsafeRawBufferPointer(rebasing: raw.prefix(pixelCount * 4)),
+                width: width,
+                height: height,
+                sourceBytesPerRow: dstBytesPerRow
+            )
+        }
+    }
+}
+
+// MARK: - Pointer scaling & clipboard edge conversions
+
+/// Scales Regi's 0...32767 normalized pointer coordinates to the latest decoded
+/// frame, tracks held buttons so only changed buttons are sent, and turns wheel
+/// notches into 120-unit RDP wheel events. Thread-safe across the decode queue
+/// (frame size updates) and the main actor (pointer/wheel input).
+final class RDPPointerMapper: @unchecked Sendable {
+    private let lock = NSLock()
+    private var frameWidth = 0
+    private var frameHeight = 0
+    private var lastX: UInt16 = 0
+    private var lastY: UInt16 = 0
+    private var heldButtons: MouseButtons = []
+
+    func setFrameSize(width: Int, height: Int) {
+        lock.withLock {
+            frameWidth = max(0, width)
+            frameHeight = max(0, height)
+        }
+    }
+
+    func reset() {
+        lock.withLock {
+            frameWidth = 0
+            frameHeight = 0
+            lastX = 0
+            lastY = 0
+            heldButtons = []
+        }
+    }
+
+    func pointer(normalizedX: Int32, normalizedY: Int32, buttons: MouseButtons) -> [RDPSlowPathInputEvent] {
+        lock.withLock {
+            guard frameWidth > 0, frameHeight > 0 else { return [] }
+            let x = Self.scale(normalizedX, pixels: frameWidth)
+            let y = Self.scale(normalizedY, pixels: frameHeight)
+            lastX = x
+            lastY = y
+
+            var events: [RDPSlowPathInputEvent] = [.pointerMove(x: x, y: y)]
+            let previous = heldButtons
+            heldButtons = buttons
+
+            let mapping: [(MouseButtons, RDPPointerButton)] = [
+                (.left, .left),
+                (.right, .right),
+                (.middle, .middle),
+            ]
+            for (mask, button) in mapping {
+                let wasDown = previous.contains(mask)
+                let isDown = buttons.contains(mask)
+                if wasDown != isDown {
+                    events.append(.pointerButton(button: button, isDown: isDown, x: x, y: y))
+                }
+            }
+            return events
+        }
+    }
+
+    /// One event of 120 units (WHEEL_DELTA) per notch, capped at 8 per axis.
+    /// Positive is up (vertical) and right (horizontal), matching `RDPKit`.
+    func wheel(vertical: Int8, horizontal: Int8) -> [RDPSlowPathInputEvent] {
+        lock.withLock {
+            var events: [RDPSlowPathInputEvent] = []
+            let vNotches = Int(vertical)
+            if vNotches != 0 {
+                let delta = vNotches > 0 ? 120 : -120
+                for _ in 0 ..< min(abs(vNotches), 8) {
+                    events.append(.verticalWheel(rotation: delta, x: lastX, y: lastY))
+                }
+            }
+            let hNotches = Int(horizontal)
+            if hNotches != 0 {
+                let delta = hNotches > 0 ? 120 : -120
+                for _ in 0 ..< min(abs(hNotches), 8) {
+                    events.append(.horizontalWheel(rotation: delta, x: lastX, y: lastY))
+                }
+            }
+            return events
+        }
+    }
+
+    private static func scale(_ value: Int32, pixels: Int) -> UInt16 {
+        let clamped = UInt32(min(max(value, 0), 32767))
+        return UInt16(clamped * UInt32(pixels - 1) / 32767)
+    }
+}
+
+enum RDPClipboardText {
+    /// Converts macOS `\n` (or mixed `\r\n`/`\n`) line endings to Windows `\r\n`.
+    static func toWindows(_ text: String) -> String {
+        text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\n", with: "\r\n")
+    }
+
+    /// Converts Windows `\r\n` line endings to macOS `\n` and strips NUL characters.
+    static func fromWindows(_ text: String) -> String {
+        text.replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\0", with: "")
+    }
+}
