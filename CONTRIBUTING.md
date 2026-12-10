@@ -46,7 +46,9 @@ cheaper than a rewrite after the fact.
 ## Building
 
 See the README. `xcodegen` regenerates `Regi.xcodeproj` from `project.yml` —
-edit the YAML, not the project file.
+edit the YAML, not the project file. The RDP core needs Rust: after changing
+anything under `Rust/`, run `scripts/build-rdp-core.sh` again, and
+`cargo test --manifest-path Rust/regi-rdp/Cargo.toml` for its tests.
 
 ## Third-party code
 

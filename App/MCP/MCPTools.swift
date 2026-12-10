@@ -12,7 +12,7 @@ import SwiftUI
 @MainActor
 enum MCPTools {
     static let instructions = """
-        Regi shows remote computers through KVM-over-IP devices (JetKVM, PiKVM, VNC), one window per \
+        Regi shows remote computers through KVM-over-IP devices (JetKVM, PiKVM), VNC and RDP, one window per \
         session, and lets you operate them. Use list_hosts and open_session to connect, then do the work with \
         run_script: one JavaScript call reads the screen with on-device OCR, types, clicks and waits for text, \
         so a sequence of steps is one call. Use screenshot to see what OCR can't read. Coordinates are \
@@ -463,14 +463,15 @@ enum MCPTools {
 
         return [
             Tool(name: "list_hosts",
-                 description: "Saved hosts in Regi (JetKVM, PiKVM and VNC devices), with whether each has an open session. Pass an id to open_session.",
+                 description: "Saved hosts in Regi (JetKVM, PiKVM, VNC and RDP), with whether each has an open session. Pass an id to open_session.",
                  inputSchema: object([:]), annotations: readOnly),
             Tool(name: "open_session",
                  description: """
                     Open a saved host in a Regi window and connect; the user sees the window. Waits up to 15 s for the \
                     connection to settle, then returns the session as list_sessions describes it (id, state, framebuffer \
                     size, …). If the state says Regi is waiting for a password or a certificate decision, the user has to \
-                    answer in that window: check back with list_sessions.
+                    answer in that window: check back with list_sessions. An RDP host behind Microsoft Entra may also \
+                    open a Microsoft sign-in window, the first time or once the sign-in expires; the user completes it.
                     """,
                  inputSchema: object(["host": property("string", "A host id from list_hosts (host:port), or the host's name.")],
                                      required: ["host"]),

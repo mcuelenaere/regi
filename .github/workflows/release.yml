@@ -42,7 +42,7 @@ concurrency:
 jobs:
   release:
     runs-on: macos-latest
-    timeout-minutes: 45   # notarization usually takes minutes, occasionally longer
+    timeout-minutes: 60   # notarization usually takes minutes, occasionally longer; plus a cold RDP core build
     permissions:
       contents: write   # required for softprops/action-gh-release
 
@@ -59,6 +59,20 @@ jobs:
         run: |
           xcodebuild -version
           swift --version
+
+      # The RDP core, cached the same way as in build.yml (see there).
+      - name: Cache RDP core
+        id: rdp-core
+        uses: actions/cache@v6
+        with:
+          path: Packages/KVMKit/Binaries/RegiRDPCore.xcframework
+          key: ${{ runner.os }}-rdp-core-${{ hashFiles('Rust/regi-rdp/**', '!Rust/regi-rdp/target/**', 'scripts/build-rdp-core.sh') }}
+
+      - name: Build RDP core
+        if: steps.rdp-core.outputs.cache-hit != 'true'
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          scripts/build-rdp-core.sh
 
       # Regi.xcodeproj is generated from project.yml and is not in the repo.
       - name: Generate Xcode project

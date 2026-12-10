@@ -6,7 +6,7 @@
 
 [![Build](https://github.com/mcuelenaere/regi/actions/workflows/build.yml/badge.svg)](https://github.com/mcuelenaere/regi/actions/workflows/build.yml)
 
-A native macOS client for [JetKVM](https://jetkvm.com) and [PiKVM](https://pikvm.org) hardware, plus any standalone VNC (RFB 3.8) server.
+A native macOS client for [JetKVM](https://jetkvm.com) and [PiKVM](https://pikvm.org) hardware, plus any standalone VNC (RFB 3.8) server and Azure Virtual Desktop over RDP.
 
 <p align="center">
   <img src="docs/screenshots/hero.jpg" alt="Regi hosts list and a connected session" width="820">
@@ -30,8 +30,9 @@ eaten by your Mac instead of reaching the host. Regi is a native app that
 fixes this and a handful of other rough edges.
 
 It speaks each device's own protocol behind one UI: JetKVM's WebRTC +
-JSON-RPC + HID-RPC, PiKVM's Janus WebRTC video + `/api/ws` input, and RFB 3.8
-over TCP for standalone VNC servers.
+JSON-RPC + HID-RPC, PiKVM's Janus WebRTC video + `/api/ws` input, RFB 3.8
+over TCP for standalone VNC servers, and RDP through
+[IronRDP](https://github.com/Devolutions/IronRDP) for Azure Virtual Desktop.
 
 ## Features
 
@@ -74,16 +75,16 @@ over TCP for standalone VNC servers.
 
 ## Backend support
 
-| | JetKVM | PiKVM | VNC |
-|---|---|---|---|
-| Video, keyboard, mouse, scroll | ✓ | ✓ | ✓ |
-| LAN discovery | ✓ | ✓ | — |
-| Power control | ATX | — | XVP, if the server offers it |
-| Clipboard sync | Text | — | Text |
-| File transfer | ✓ | — | — |
-| Host terminal | ✓ | — | — |
-| Bandwidth gate | ✓ | — | ✓ |
-| Link to the device's web interface | ✓ | ✓ | — |
+| | JetKVM | PiKVM | VNC | RDP |
+|---|---|---|---|---|
+| Video, keyboard, mouse, scroll | ✓ | ✓ | ✓ | ✓ |
+| LAN discovery | ✓ | ✓ | — | — |
+| Power control | ATX | — | XVP, if the server offers it | — |
+| Clipboard sync | Text | — | Text | Text |
+| File transfer | ✓ | — | — | — |
+| Host terminal | ✓ | — | — | — |
+| Bandwidth gate | ✓ | — | ✓ | — |
+| Link to the device's web interface | ✓ | ✓ | — | — |
 
 Controls that don't apply to the connected device are hidden rather than
 greyed out.
@@ -109,6 +110,24 @@ Regi assumes you've configured the device there at least once.
   adding the host to reach a VeNCrypt server.
 - **Power.** Shutdown and reset appear when the server negotiates XVP.
 
+### RDP
+
+Built for Azure Virtual Desktop desktops behind Microsoft Entra ID. Other
+`.rdp` files may work, but only Azure Virtual Desktop has been tested.
+
+- **Adding a host.** Import the desktop's `.rdp` or `.rdpw` file and enter
+  the Windows user. Regi keeps the file and passes it to IronRDP as is.
+- **Signing in.** The first connection opens a Microsoft sign-in window. Regi
+  keeps the sign-in in your Keychain, so later connections, including ones
+  an MCP client opens, need no browser until Microsoft makes you sign in
+  again. The Windows password is asked for once and kept in the Keychain,
+  as for the other backends.
+- **Display and typing.** The desktop is sized to your main screen when the
+  session starts. Keys go as scancodes, so Windows applies its own layout.
+- **Clipboard.** Unicode text, both ways.
+- **Not supported.** Audio, drives, printers, file copy, multiple monitors,
+  and resizing a running session.
+
 ## MCP server
 
 Off by default. It lets an LLM client (Claude Code, Claude Desktop, Cursor, …)
@@ -133,7 +152,7 @@ so you see everything the client does.
 | Tool | What it does |
 |---|---|
 | `list_hosts` | Lists your saved hosts and whether each has an open session |
-| `open_session` | Opens a host in a Regi window and connects. A password or certificate prompt is still yours to answer |
+| `open_session` | Opens a host in a Regi window and connects. A password, certificate or Microsoft sign-in prompt is still yours to answer |
 | `close_session` | Closes the window, which disconnects |
 | `list_sessions` | Lists open sessions: state, framebuffer size, power actions, power LED, whether a script is running |
 | `screenshot` | Returns the current frame as PNG or JPEG, at full resolution or scaled down |
@@ -202,7 +221,7 @@ How a script runs:
 
 - macOS 14 (Sonoma) or later.
 - Something to connect to: a JetKVM (the Mini included) or PiKVM device on
-  the network, or any reachable VNC server.
+  the network, any reachable VNC server, or an Azure Virtual Desktop desktop.
 - **JetKVM over HTTPS**: firmware that produces RFC 5280-compliant
   certificate serial numbers, which recent firmware does. Older firmware
   still works over plain HTTP.
@@ -218,11 +237,18 @@ cloning. The UI element detector's Core ML weights are stored with Git LFS, so
 install it before cloning (without it the build has a 130-byte pointer instead
 of a model):
 
+The RDP backend's core is Rust ([IronRDP](https://github.com/Devolutions/IronRDP)
+underneath), built into an xcframework that isn't checked in either. Install
+Rust with [rustup](https://rustup.rs) and build it once, then again after
+changing anything under `Rust/`:
+
 ```sh
 brew install git-lfs xcodegen
 git lfs install
 git clone https://github.com/mcuelenaere/regi.git
 cd regi
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+scripts/build-rdp-core.sh
 xcodegen generate
 open Regi.xcodeproj
 ```
@@ -253,8 +279,9 @@ Bundled dependencies keep their own licenses: `stasel/WebRTC` (BSD-3-Clause
 plus the WebRTC patent grant), `apple/swift-protobuf` (Apache 2.0) and
 `modelcontextprotocol/swift-sdk` (MIT, moving to Apache 2.0), which brings
 in `apple/swift-log` and `apple/swift-system` (Apache 2.0) and
-`mattt/eventsource` (MIT). All are AGPLv3-compatible; [NOTICE](NOTICE) has
-the full list. The UI element detector is Microsoft OmniParser's
+`mattt/eventsource` (MIT), and the RDP core's IronRDP (MIT or Apache 2.0)
+with the Rust crates it builds on (MIT, Apache 2.0, BSD, ISC and similar).
+All are AGPLv3-compatible; [NOTICE](NOTICE) has the full list. The UI element detector is Microsoft OmniParser's
 `icon_detect` model (AGPL-3.0, `App/MCP/UIElementDetector.LICENSE`),
 converted to Core ML by `Tools/ui-detector/convert.py`.
 

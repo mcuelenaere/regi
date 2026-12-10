@@ -1,4 +1,4 @@
-Regi — a native macOS client for JetKVM, PiKVM and VNC
+Regi — a native macOS client for JetKVM, PiKVM, VNC and RDP
 Copyright (C) 2026 Maurus Cuelenaere
 
 This program is free software: you can redistribute it and/or modify it
@@ -56,6 +56,18 @@ licenses:
   mattt/eventsource (linked by the MCP Swift SDK)
     MIT License. Copyright 2025 Mattt (https://mat.tt).
     https://github.com/mattt/eventsource
+
+  Devolutions/IronRDP (the RDP backend's core, statically linked)
+    MIT License or Apache License 2.0, at your option.
+    https://github.com/Devolutions/IronRDP
+
+  Rust crates linked into the RDP core (Rust/regi-rdp/Cargo.lock lists them
+  all, with versions)
+    Each under its own license, all permissive: MIT and/or Apache License 2.0
+    for most; also BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0,
+    Unlicense, BSL-1.0 and 0BSD. Notable: rustls (Apache-2.0 OR ISC OR MIT),
+    aws-lc-rs and AWS-LC (ISC, Apache-2.0, MIT, BSD-3-Clause), tokio (MIT),
+    the dalek cryptography crates (BSD-3-Clause), ICU4X (Unicode-3.0).
 
   Microsoft OmniParser icon_detect model (the UI element detector,
   converted to Core ML by Tools/ui-detector/convert.py)
