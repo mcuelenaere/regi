@@ -17,7 +17,9 @@ public final class RDPBackend: KVMBackend {
     public var videoRenderer: (any KVMVideoRenderer)? { renderer }
     @ObservationIgnored private lazy var renderer = LocalVideoRenderer(source: presenter)
     public private(set) var hasReceivedFirstFrame = false
-    public var capabilities: KVMCapabilities { .none }
+    public var capabilities: KVMCapabilities { KVMCapabilities(clipboardSync: true) }
+    /// Text copy and paste through the host's clipboard.
+    public let textClipboard = TextClipboard()
     // ponytail: no stats yet; the panel shows dashes.
     public var latestStats: ConnectionStats? { nil }
     public var statsHistory: [ConnectionStats] { [] }
@@ -30,8 +32,22 @@ public final class RDPBackend: KVMBackend {
     /// Keys and modifiers held down, to drop OS auto-repeat and release them on focus loss.
     @ObservationIgnored private var heldKeys: Set<UInt16> = []
     @ObservationIgnored private var heldModifiers: Set<UInt16> = []
+    /// The host's clipboard text, as last copied there or written by a script.
+    @ObservationIgnored private var remoteClipboardText: String?
 
-    public init() {}
+    public init() {
+        textClipboard.supportsUTF8 = true
+        textClipboard.onLocalText = { [weak self] text in
+            guard let text, !text.isEmpty else { return }
+            self?.core?.setClipboardText(text)
+        }
+        textClipboard.onReadRemote = { [weak self] in self?.remoteClipboardText }
+        textClipboard.onWriteRemote = { [weak self] text in
+            guard let self, let core, case .connected = state else { throw ClipboardError("not connected") }
+            core.setClipboardText(text)
+            remoteClipboardText = text
+        }
+    }
 
     public func connect(endpoint: DeviceEndpoint, password: String?) async {
         await teardown()
@@ -55,6 +71,9 @@ public final class RDPBackend: KVMBackend {
                 },
                 frame: { bgra, width, height in
                     presenter.present(source: bgra, width: width, height: height, sourceBytesPerRow: width * 4)
+                },
+                clipboardText: { [weak self] text in
+                    Task { @MainActor in self?.remoteCopied(text, generation: generation) }
                 },
                 token: { [weak self] request in
                     let backend = self
@@ -87,6 +106,15 @@ public final class RDPBackend: KVMBackend {
         case .disconnected(let reason):
             state = .failed(reason ?? "Disconnected")
         }
+        // ponytail: available while connected, also when the host turned clipboard redirection off;
+        // writes then go nowhere. Track CLIPRDR's on_ready if that needs telling apart.
+        textClipboard.isAvailable = state == .connected
+    }
+
+    private func remoteCopied(_ text: String, generation: Int) {
+        guard generation == self.generation else { return }
+        remoteClipboardText = text
+        textClipboard.onRemoteText?(text)
     }
 
     private func accessToken(for request: RDPCoreSession.TokenRequest, generation: Int) async -> String? {
@@ -99,6 +127,8 @@ public final class RDPBackend: KVMBackend {
         tokens.cancelSignIn()
         heldKeys.removeAll()
         heldModifiers.removeAll()
+        textClipboard.isAvailable = false
+        remoteClipboardText = nil
         guard let core else { return }
         self.core = nil
         // Off the main actor: closing waits for the core's callbacks, and a

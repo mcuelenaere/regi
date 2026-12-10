@@ -70,11 +70,12 @@ public final class Session {
         await jetKVM?.wakeHostRPC()
     }
 
-    /// The text-only clipboard: VNC's, or a JetKVM's OS Services one while
+    /// The text-only clipboard: VNC's, RDP's, or a JetKVM's OS Services one while
     /// it is available.
     /// The App-layer `TextClipboardSyncManager` binds to it.
     public var textClipboard: TextClipboard? {
         if let vnc = backend as? VNCBackend { return vnc.textClipboard }
+        if let rdp = backend as? RDPBackend { return rdp.textClipboard }
         return jetKVM?.textClipboard.isAvailable == true ? jetKVM?.textClipboard : nil
     }
 

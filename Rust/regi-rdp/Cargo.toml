@@ -10,7 +10,8 @@ crate-type = ["staticlib", "rlib"]
 
 # IronRDP's AVD and Entra support is on git master only; bump the rev deliberately.
 [dependencies]
-ironrdp-client = { git = "https://github.com/Devolutions/IronRDP", rev = "530d84343191e7778375c031d5dd926f70c903ff", features = ["rustls", "gateway", "entra-auth"] }
+ironrdp-client = { git = "https://github.com/Devolutions/IronRDP", rev = "530d84343191e7778375c031d5dd926f70c903ff", features = ["rustls", "gateway", "entra-auth", "clipboard"] }
+ironrdp-cliprdr = { git = "https://github.com/Devolutions/IronRDP", rev = "530d84343191e7778375c031d5dd926f70c903ff" }
 ironrdp-pdu = { git = "https://github.com/Devolutions/IronRDP", rev = "530d84343191e7778375c031d5dd926f70c903ff" }
 ironrdp-propertyset = { git = "https://github.com/Devolutions/IronRDP", rev = "530d84343191e7778375c031d5dd926f70c903ff" }
 ironrdp-rdpfile = { git = "https://github.com/Devolutions/IronRDP", rev = "530d84343191e7778375c031d5dd926f70c903ff" }
@@ -27,6 +28,7 @@ url = "2"
 # https://github.com/Devolutions/IronRDP/pull/2701 is in the rev above.
 [patch."https://github.com/Devolutions/IronRDP"]
 ironrdp-client = { git = "https://github.com/mcuelenaere/IronRDP", rev = "4acd0dcbd537424a9ddfc68ec7622d718d2fc1d0" }
+ironrdp-cliprdr = { git = "https://github.com/mcuelenaere/IronRDP", rev = "4acd0dcbd537424a9ddfc68ec7622d718d2fc1d0" }
 ironrdp-pdu = { git = "https://github.com/mcuelenaere/IronRDP", rev = "4acd0dcbd537424a9ddfc68ec7622d718d2fc1d0" }
 ironrdp-propertyset = { git = "https://github.com/mcuelenaere/IronRDP", rev = "4acd0dcbd537424a9ddfc68ec7622d718d2fc1d0" }
 ironrdp-rdpfile = { git = "https://github.com/mcuelenaere/IronRDP", rev = "4acd0dcbd537424a9ddfc68ec7622d718d2fc1d0" }

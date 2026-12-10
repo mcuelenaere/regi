@@ -16,7 +16,7 @@ final class RDPCoreSessionTests: XCTestCase {
             password: "secret",
             width: 800,
             height: 600,
-            handlers: .init(state: { states.all.append($0) }, frame: { _, _, _ in }, token: { _ in nil })
+            handlers: .init(state: { states.all.append($0) }, frame: { _, _, _ in }, clipboardText: { _ in }, token: { _ in nil })
         )
         XCTAssertNil(session)
         guard case .disconnected(let reason)? = states.all.first, states.all.count == 1 else {

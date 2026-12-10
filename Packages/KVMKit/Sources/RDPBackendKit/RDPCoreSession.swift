@@ -29,6 +29,8 @@ final class RDPCoreSession {
         var state: @Sendable (State) -> Void
         /// B, G, R, A pixels of the whole desktop, valid only during the call.
         var frame: @Sendable (_ bgra: UnsafeRawBufferPointer, _ width: Int, _ height: Int) -> Void
+        /// Text copied on the host.
+        var clipboardText: @Sendable (String) -> Void
         /// The access token, or nil when there is none.
         var token: @Sendable (TokenRequest) -> String?
     }
@@ -54,6 +56,9 @@ final class RDPCoreSession {
             on_frame: { ctx, bgra, width, height in
                 let pixels = UnsafeRawBufferPointer(start: bgra, count: Int(width) * Int(height) * 4)
                 HandlerBox.from(ctx).handlers.frame(pixels, Int(width), Int(height))
+            },
+            on_clipboard_text: { ctx, text in
+                HandlerBox.from(ctx).handlers.clipboardText(String(cString: text!))
             },
             acquire_token: { ctx, authority, clientID, scope, claims, reqCnf in
                 let text = { (p: UnsafePointer<CChar>?) in p.map { String(cString: $0) } }
@@ -87,6 +92,10 @@ final class RDPCoreSession {
 
     func wheel(vertical: Int8, horizontal: Int8) {
         regi_rdp_wheel(handle, vertical, horizontal)
+    }
+
+    func setClipboardText(_ text: String) {
+        regi_rdp_clipboard_set_text(handle, text)
     }
 
     /// Disconnects and waits until no handler runs any more.

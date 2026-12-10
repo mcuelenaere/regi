@@ -31,6 +31,8 @@ typedef struct {
     void (*on_state)(void *ctx, int32_t state, const char *message);
     // The whole desktop: width * height pixels, 4 bytes each in B, G, R, A order, alpha 0xFF.
     void (*on_frame)(void *ctx, const uint8_t *bgra, uint32_t width, uint32_t height);
+    // Text copied on the host, with \n line endings.
+    void (*on_clipboard_text)(void *ctx, const char *text);
     // A Microsoft Entra access token from the stored refresh token: POST grant_type=refresh_token
     // with these values (claims and req_cnf only when not NULL; req_cnf also adds token_type=pop)
     // to <authority>/oauth2/v2.0/token. Return the access token in memory from malloc (the core
@@ -54,6 +56,10 @@ void regi_rdp_key(RegiRdpSession *session, uint8_t scancode, _Bool extended, _Bo
 void regi_rdp_pointer(RegiRdpSession *session, uint16_t x, uint16_t y, uint8_t buttons);
 // Wheel notches at the pointer: positive scrolls up or right.
 void regi_rdp_wheel(RegiRdpSession *session, int8_t vertical, int8_t horizontal);
+
+// Puts text on the host's clipboard (the host fetches it when something pastes), also after a
+// reconnect. Any thread.
+void regi_rdp_clipboard_set_text(RegiRdpSession *session, const char *text);
 
 // Disconnects and waits until no callback runs any more. NULL is ignored.
 void regi_rdp_free(RegiRdpSession *session);

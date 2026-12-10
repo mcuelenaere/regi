@@ -7,7 +7,7 @@
 
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::ptr::{null, null_mut};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicU8, AtomicU32, Ordering::Relaxed};
 use std::thread::JoinHandle;
 
@@ -16,6 +16,11 @@ use ironrdp_client::avd::{AvdGatewayChallenge, AvdHostPopTokenRequest, AvdTokenP
 use ironrdp_client::config::{Config, ConfigBuilder, MissingField};
 use ironrdp_client::output_channel::output_channel;
 use ironrdp_client::rdp::{RdpClient, RdpInputEvent, RdpInputSender, RdpOutputEvent};
+use ironrdp_cliprdr::backend::{ClipboardMessage, CliprdrBackend, CliprdrBackendFactory};
+use ironrdp_cliprdr::pdu::{
+    ClipboardFormat, ClipboardFormatId, ClipboardGeneralCapabilityFlags, FileContentsRequest, FileContentsResponse,
+    FormatDataRequest, FormatDataResponse, LockDataId, OwnedFormatDataResponse,
+};
 use ironrdp_pdu::input::MousePdu;
 use ironrdp_pdu::input::fast_path::{FastPathInputEvent, KeyboardFlags};
 use ironrdp_pdu::input::mouse::PointerFlags;
@@ -35,6 +40,7 @@ pub struct RegiRdpCallbacks {
     pub ctx: *mut c_void,
     pub on_state: extern "C" fn(ctx: *mut c_void, state: i32, message: *const c_char),
     pub on_frame: extern "C" fn(ctx: *mut c_void, bgra: *const u8, width: u32, height: u32),
+    pub on_clipboard_text: extern "C" fn(ctx: *mut c_void, text: *const c_char),
     pub acquire_token: extern "C" fn(
         ctx: *mut c_void,
         authority: *const c_char,
@@ -59,6 +65,7 @@ impl RegiRdpCallbacks {
 
 pub struct RegiRdpSession {
     input: RdpInputSender,
+    clipboard: TextClipboard,
     /// `width << 16 | height` of the latest frame, which pointer positions scale to.
     size: Arc<AtomicU32>,
     /// `x << 16 | y` in desktop pixels and the buttons held, as last sent.
@@ -111,6 +118,8 @@ pub unsafe extern "C" fn regi_rdp_connect(
     let (output_sender, mut output) = output_channel(64);
     let client = RdpClient::new(config, output_sender);
     let input = client.input_sender();
+    let clipboard = TextClipboard { input: input.clone(), callbacks, local: Arc::default() };
+    let client = client.with_cliprdr_backend_factory(Box::new(clipboard.clone()));
     let size = Arc::new(AtomicU32::new(0));
     let frame_size = Arc::clone(&size);
     let thread = std::thread::Builder::new().name("regi-rdp".into()).spawn(move || {
@@ -168,6 +177,7 @@ pub unsafe extern "C" fn regi_rdp_connect(
     match thread {
         Ok(thread) => Box::into_raw(Box::new(RegiRdpSession {
             input,
+            clipboard,
             size,
             pointer: AtomicU32::new(0),
             buttons: AtomicU8::new(0),
@@ -247,6 +257,109 @@ pub unsafe extern "C" fn regi_rdp_wheel(session: *const RegiRdpSession, vertical
     if !events.is_empty() {
         session.send(events);
     }
+}
+
+/// # Safety
+/// `session` comes from `regi_rdp_connect` and isn't freed yet, or is NULL; `text` is NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn regi_rdp_clipboard_set_text(session: *const RegiRdpSession, text: *const c_char) {
+    // SAFETY: see above.
+    let Some(session) = (unsafe { session.as_ref() }) else { return };
+    let text = unsafe { CStr::from_ptr(text) }.to_string_lossy().replace("\r\n", "\n").replace('\n', "\r\n");
+    *session.clipboard.local.lock().unwrap_or_else(|e| e.into_inner()) = Some(text);
+    session.clipboard.offer();
+}
+
+/// Text-only CLIPRDR. A copy on Windows is fetched at once and handed to `on_clipboard_text`;
+/// text from `regi_rdp_clipboard_set_text` is offered to Windows, which asks for it on paste.
+/// IronRDP builds one per connection; clones share the offered text, so a reconnect offers it again.
+#[derive(Clone)]
+struct TextClipboard {
+    input: RdpInputSender,
+    callbacks: RegiRdpCallbacks,
+    /// With Windows line endings.
+    local: Arc<Mutex<Option<String>>>,
+}
+
+impl core::fmt::Debug for TextClipboard {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("TextClipboard")
+    }
+}
+
+ironrdp_pdu::impl_as_any!(TextClipboard);
+
+impl TextClipboard {
+    fn send(&self, message: ClipboardMessage) {
+        // Fails only once the session is gone.
+        let _ = self.input.send_clipboard(message);
+    }
+
+    fn local(&self) -> Option<String> {
+        self.local.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn offer(&self) {
+        let formats = self.local().map(|_| ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT));
+        self.send(ClipboardMessage::SendInitiateCopy(formats.into_iter().collect()));
+    }
+}
+
+impl CliprdrBackendFactory for TextClipboard {
+    fn build_cliprdr_backend(&self) -> Box<dyn CliprdrBackend> {
+        Box::new(self.clone())
+    }
+}
+
+impl CliprdrBackend for TextClipboard {
+    fn temporary_directory(&self) -> &str {
+        ""
+    }
+
+    fn client_capabilities(&self) -> ClipboardGeneralCapabilityFlags {
+        ClipboardGeneralCapabilityFlags::empty()
+    }
+
+    fn on_ready(&mut self) {}
+
+    fn on_request_format_list(&mut self) {
+        self.offer();
+    }
+
+    fn on_process_negotiated_capabilities(&mut self, _: ClipboardGeneralCapabilityFlags) {}
+
+    fn on_remote_copy(&mut self, formats: &[ClipboardFormat]) {
+        if formats.iter().any(|format| format.id == ClipboardFormatId::CF_UNICODETEXT) {
+            self.send(ClipboardMessage::SendInitiatePaste(ClipboardFormatId::CF_UNICODETEXT));
+        }
+    }
+
+    fn on_format_data_request(&mut self, request: FormatDataRequest) {
+        let response = match self.local() {
+            Some(text) if request.format == ClipboardFormatId::CF_UNICODETEXT => {
+                OwnedFormatDataResponse::new_unicode_string(&text)
+            }
+            _ => OwnedFormatDataResponse::new_error(),
+        };
+        self.send(ClipboardMessage::SendFormatData(response));
+    }
+
+    fn on_format_data_response(&mut self, response: FormatDataResponse<'_>) {
+        // Only CF_UNICODETEXT is ever asked for.
+        let Ok(text) = response.to_unicode_string() else { return };
+        if !response.is_error() {
+            let text = CString::new(text.replace("\r\n", "\n").replace('\0', "")).unwrap_or_default();
+            (self.callbacks.on_clipboard_text)(self.callbacks.ctx, text.as_ptr());
+        }
+    }
+
+    fn on_file_contents_request(&mut self, _: FileContentsRequest) {}
+
+    fn on_file_contents_response(&mut self, _: FileContentsResponse<'_>) {}
+
+    fn on_lock(&mut self, _: LockDataId) {}
+
+    fn on_unlock(&mut self, _: LockDataId) {}
 }
 
 fn build_config(
@@ -345,16 +458,54 @@ fn scope_with_suffix(resource: &str, suffix: &str) -> String {
 mod tests {
     use super::*;
 
-    #[test]
-    fn pointer_scales_to_the_frame_and_presses_only_changed_buttons() {
-        let (input, mut sent) = RdpInputSender::channel(8);
-        let session = RegiRdpSession {
+    static PASTED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    extern "C" fn on_state(_: *mut c_void, _: i32, _: *const c_char) {}
+    extern "C" fn on_frame(_: *mut c_void, _: *const u8, _: u32, _: u32) {}
+    extern "C" fn on_clipboard_text(_: *mut c_void, text: *const c_char) {
+        // SAFETY: the core passes a NUL-terminated string.
+        PASTED.lock().unwrap().push(unsafe { CStr::from_ptr(text) }.to_str().unwrap().to_owned());
+    }
+    extern "C" fn acquire_token(
+        _: *mut c_void,
+        _: *const c_char,
+        _: *const c_char,
+        _: *const c_char,
+        _: *const c_char,
+        _: *const c_char,
+    ) -> *mut c_char {
+        null_mut()
+    }
+
+    fn session(input: RdpInputSender, size: u32) -> RegiRdpSession {
+        let callbacks = RegiRdpCallbacks { ctx: null_mut(), on_state, on_frame, on_clipboard_text, acquire_token };
+        RegiRdpSession {
+            clipboard: TextClipboard { input: input.clone(), callbacks, local: Arc::default() },
             input,
-            size: Arc::new(AtomicU32::new(1280 << 16 | 800)),
+            size: Arc::new(AtomicU32::new(size)),
             pointer: AtomicU32::new(0),
             buttons: AtomicU8::new(0),
             thread: None,
-        };
+        }
+    }
+
+    #[test]
+    fn clipboard_text_crosses_with_each_side_s_line_endings() {
+        let session = session(RdpInputSender::channel(8).0, 0);
+        // SAFETY: a live session and a NUL-terminated string.
+        unsafe { regi_rdp_clipboard_set_text(&session, c"a\nb\r\nc".as_ptr()) };
+        assert_eq!(session.clipboard.local().as_deref(), Some("a\r\nb\r\nc"));
+
+        let windows = OwnedFormatDataResponse::new_unicode_string("x\r\ny");
+        session.clipboard.clone().on_format_data_response(windows);
+        session.clipboard.clone().on_format_data_response(OwnedFormatDataResponse::new_error());
+        assert_eq!(*PASTED.lock().unwrap(), ["x\ny"]);
+    }
+
+    #[test]
+    fn pointer_scales_to_the_frame_and_presses_only_changed_buttons() {
+        let (input, mut sent) = RdpInputSender::channel(8);
+        let session = session(input, 1280 << 16 | 800);
         let mouse = |flags, wheel, x, y| {
             FastPathInputEvent::MouseEvent(MousePdu { flags, number_of_wheel_rotation_units: wheel, x_position: x, y_position: y })
         };
