@@ -55,6 +55,9 @@ public enum DeviceKind: String, Sendable, Codable, Hashable, CaseIterable {
     /// A plain RFB server reachable over TCP (QEMU/libvirt `-vnc`, Proxmox
     /// VM consoles reached via their QEMU VNC port, etc.).
     case vnc
+    /// A Remote Desktop host described by an imported .rdp file; so far the
+    /// Azure Virtual Desktop kind, with Microsoft Entra sign-in.
+    case rdp
 
     /// Human-facing label for the device family (used in the host list
     /// and the add-host form).
@@ -63,6 +66,7 @@ public enum DeviceKind: String, Sendable, Codable, Hashable, CaseIterable {
         case .jetKVM: return "JetKVM"
         case .piKVM: return "PiKVM"
         case .vnc: return "VNC"
+        case .rdp: return "RDP"
         }
     }
 }

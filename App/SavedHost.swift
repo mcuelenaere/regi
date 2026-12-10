@@ -16,8 +16,11 @@ struct SavedHost: Codable, Identifiable, Hashable {
     /// PiKVM support decode unchanged.
     var kind: DeviceKind
     /// PiKVM login user (ignored for JetKVM). Defaults to PiKVM's
-    /// stock `admin`.
+    /// stock `admin`. The Windows user for RDP.
     var username: String
+    /// RDP only: the text of the imported .rdp file, which the backend
+    /// connects with. `host` and `port` are its `full address`, for display.
+    var rdpFile: String?
 
     init(
         id: UUID = UUID(),
@@ -26,7 +29,8 @@ struct SavedHost: Codable, Identifiable, Hashable {
         port: Int = 80,
         useTLS: Bool = false,
         kind: DeviceKind = .jetKVM,
-        username: String = "admin"
+        username: String = "admin",
+        rdpFile: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -35,6 +39,7 @@ struct SavedHost: Codable, Identifiable, Hashable {
         self.useTLS = useTLS
         self.kind = kind
         self.username = username
+        self.rdpFile = rdpFile
     }
 
     // Custom decode so entries persisted before PiKVM support (no
@@ -48,6 +53,7 @@ struct SavedHost: Codable, Identifiable, Hashable {
         useTLS = try c.decode(Bool.self, forKey: .useTLS)
         kind = try c.decodeIfPresent(DeviceKind.self, forKey: .kind) ?? .jetKVM
         username = try c.decodeIfPresent(String.self, forKey: .username) ?? "admin"
+        rdpFile = try c.decodeIfPresent(String.self, forKey: .rdpFile)
     }
 
     /// What to show in the list. Falls back to the host string when
@@ -68,7 +74,8 @@ struct SavedHost: Codable, Identifiable, Hashable {
             kind: kind,
             // PiKVM always needs a login; VNC uses it for VeNCrypt "Plain" auth
             // when present (empty → the backend picks a no-username subtype).
-            username: (kind == .piKVM || kind == .vnc) ? username : nil
+            username: (kind == .piKVM || kind == .vnc || kind == .rdp) ? username : nil,
+            connectionFile: kind == .rdp ? rdpFile : nil
         )
     }
 
@@ -81,6 +88,10 @@ struct SavedHost: Codable, Identifiable, Hashable {
         // re-parses it with the 5900 default.
         if kind == .vnc {
             return port == 5900 ? host : "\(host):\(port)"
+        }
+        // RDP's address comes from the .rdp file and isn't edited.
+        if kind == .rdp {
+            return port == 3389 ? host : "\(host):\(port)"
         }
         let scheme = useTLS ? "https" : "http"
         let usingDefaultPort = (useTLS && port == 443) || (!useTLS && port == 80)

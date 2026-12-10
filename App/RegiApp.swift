@@ -24,6 +24,8 @@ struct KVMSessionWindowID: Hashable, Codable {
     let useTLS: Bool
     let kind: DeviceKind
     let username: String
+    /// The .rdp file's text for RDP hosts.
+    let connectionFile: String?
 
     init(saved: SavedHost) {
         self.displayName = saved.displayName
@@ -32,6 +34,7 @@ struct KVMSessionWindowID: Hashable, Codable {
         self.useTLS = saved.useTLS
         self.kind = saved.kind
         self.username = saved.username
+        self.connectionFile = saved.rdpFile
     }
 
     init(discovered: DiscoveredHost) {
@@ -43,6 +46,7 @@ struct KVMSessionWindowID: Hashable, Codable {
         // PiKVM needs a username; discovery doesn't carry one, so use
         // its stock default. JetKVM ignores this field.
         self.username = "admin"
+        self.connectionFile = nil
     }
 
     init(from decoder: Decoder) throws {

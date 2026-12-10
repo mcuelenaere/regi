@@ -6,6 +6,7 @@ import KVMCore
 import JetKVMKit
 import PiKVMKit
 import VNCKit
+import RDPBackendKit
 import Observation
 import OSLog
 
@@ -154,6 +155,10 @@ public final class Session {
             return b
         case .vnc:
             let b = (backend as? VNCBackend) ?? VNCBackend()
+            backend = b
+            return b
+        case .rdp:
+            let b = (backend as? RDPBackend) ?? RDPBackend()
             backend = b
             return b
         }
