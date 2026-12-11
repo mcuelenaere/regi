@@ -85,7 +85,8 @@ struct TerminalBar: View {
                     TerminalTab(tab: tab, selected: terminals.selected == tab.id, panelVisible: terminals.isVisible,
                                 tap: { terminals.tap(tab) }, close: { terminals.close(tab) })
                 }
-                let atLimit = terminals.tabs.filter { $0.ended == nil }.count >= HostTerminals.limit
+                let limit = terminals.limit
+                let atLimit = terminals.tabs.filter { $0.ended == nil }.count >= limit
                 Button {
                     Task { _ = try? await terminals.open(by: .you) }
                 } label: {
@@ -95,7 +96,9 @@ struct TerminalBar: View {
                 .disabled(atLimit || !terminals.canOpen)
                 // The bar is grey already: disabled needs to look it.
                 .opacity(atLimit || !terminals.canOpen ? 0.35 : 1)
-                .help(atLimit ? "The host runs at most \(HostTerminals.limit) shells; close one first" : "New shell on the host")
+                .help(atLimit
+                    ? (limit == 1 ? "This host runs one shell at a time; close it first" : "The host runs at most \(limit) shells; close one first")
+                    : (terminals.canOpen ? "New shell on the host" : "Waiting for host terminal channel…"))
             }
         }
         .foregroundStyle(.secondary)

@@ -642,12 +642,13 @@ enum MCPTools {
         await clipboard.set("Grüße"); await keys.press("ctrl+v") (cmd+v on a Mac host). Text-only; a VNC server \
         without the Extended Clipboard takes Latin-1 only, a JetKVM at most 64 KB.
 
-        Terminals: where list_sessions has a terminals list (a JetKVM whose host runs OS Services, and the \
-        user allowed it), a script can use real shells on the host, as its logged-in desktop user. They are \
-        the tabs in the session window's status bar, shown in the terminal panel above it: the user sees them \
-        and may have opened some (opened_by: "you"). terminal.open() adds a tab and shows the panel (the host \
-        allows 4); the user may hide the panel again, which keeps the shells running. Ids are numbers, counting \
-        up per session window and never reused; closing the last terminal also closes the panel. A terminal stays open across \
+        Terminals: where list_sessions has a terminals list (a JetKVM whose host runs OS Services, or an RDP \
+        host running rdpty, and the user allowed it), a script can use real shells on the host, as its logged-in \
+        desktop user. They are the tabs in the session window's status bar, shown in the terminal panel above it: \
+        the user sees them and may have opened some (opened_by: "you"). terminal.open() adds a tab and shows the \
+        panel (up to 4 on JetKVM, up to 32 on RDP); the user may hide the panel again, which keeps the shells \
+        running. Ids are numbers, counting up per session window and never reused; closing the last terminal also \
+        closes the panel. A terminal stays open across \
         run_script calls until it is closed, so a long job can be checked on later with terminal.get(id). \
         The screen is a real terminal emulator's, so pagers, prompts, progress bars, full-screen programs and \
         any shell (zsh, bash, fish, PowerShell) work as they would for a person.

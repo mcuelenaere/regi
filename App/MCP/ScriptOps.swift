@@ -109,7 +109,7 @@ enum ScriptOps {
         }
         if name == "terminal_open" {
             guard terminals.canOpen else {
-                throw Failure("\(open.id) offers no terminal: that needs a JetKVM whose host runs OS Services with its terminal on")
+                throw Failure("\(open.id) offers no terminal: that needs a JetKVM whose host runs OS Services with its terminal on, or an RDP host running rdpty")
             }
             let tab = try await terminals.open(by: .script)
             return (["id": .int(tab.id), "mark": .int(tab.mark)], "opened terminal \(tab.id)")

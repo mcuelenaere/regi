@@ -30,6 +30,12 @@ public final class RDPBackend: KVMBackend {
     public var capabilities: KVMCapabilities { KVMCapabilities(clipboardSync: true) }
     /// Text copy and paste through the host's clipboard.
     public let textClipboard = TextClipboard()
+    /// True while the RDP host's `rdpty` agent has an open `rdpty::v1` DVC waiting for a shell.
+    public var canOpenGuestTerminal: Bool {
+        state == .connected && terminalController.canOpenTerminal
+    }
+    /// `rdpty` multiplexes up to 32 parallel ConPTY shells over one `rdpty::v1` DVC.
+    public var guestTerminalLimit: Int { RDPTerminalProtocol.maxConcurrentShells }
     public private(set) var latestStats: ConnectionStats?
     public private(set) var statsHistory: [ConnectionStats] = []
     public private(set) var remoteCursor: RemoteCursor?
@@ -38,8 +44,11 @@ public final class RDPBackend: KVMBackend {
 
     private static let maxStatsHistory = 60
 
+    private let terminalController = RDPTerminalController()
     @ObservationIgnored private let tokens = EntraTokens()
     @ObservationIgnored private var activeRun: ActiveRun?
+    @ObservationIgnored private var terminalEventContinuation: AsyncStream<RDPTerminalEvent>.Continuation?
+    @ObservationIgnored private var terminalEventTask: Task<Void, Never>?
     @ObservationIgnored private var inputSession: RDPInputSession?
     @ObservationIgnored private var displayControlSession: RDPDisplayControlSession?
     @ObservationIgnored private var clipboardSession: RDPClipboardSession?
@@ -120,6 +129,12 @@ public final class RDPBackend: KVMBackend {
 
     public func markFirstFrameReceived() {
         hasReceivedFirstFrame = true
+    }
+
+    /// Opens a ConPTY shell on the RDP host over an open `rdpty::v1` DVC channel.
+    public func openGuestTerminal() async throws -> GuestTerminal {
+        guard case .connected = state else { throw GuestTerminalError.unavailable }
+        return try terminalController.openTerminal()
     }
 
     private func establish(endpoint: DeviceEndpoint, password: String, generation: Int) async {
@@ -243,8 +258,37 @@ public final class RDPBackend: KVMBackend {
             }
         }
 
-        let configuration = prepared.configuration
+        var configuration = prepared.configuration
+        configuration.customDynamicChannels.insert(RDPTerminalProtocol.channelName)
         let onServerRedirection = prepared.onServerRedirection
+        let (terminalEvents, terminalEventContinuation) = AsyncStream.makeStream(of: RDPTerminalEvent.self)
+        self.terminalEventContinuation = terminalEventContinuation
+        terminalEventTask?.cancel()
+        terminalEventTask = Task { @MainActor [weak self] in
+            for await event in terminalEvents {
+                guard let self, generation == self.generation else { break }
+                switch event {
+                case let .opened(channel):
+                    self.terminalController.channelOpened(channel)
+                case let .data(channelID, data):
+                    self.terminalController.channelReceivedData(channelID: channelID, data: data)
+                case let .closed(channelID):
+                    self.terminalController.channelClosed(channelID: channelID)
+                }
+            }
+        }
+        let onDynamicChannelOpen: RDPDynamicChannelOpenHandler = { channel in
+            guard channel.channelName == RDPTerminalProtocol.channelName else { return }
+            terminalEventContinuation.yield(.opened(channel))
+        }
+        let onDynamicChannelData: RDPDynamicChannelDataHandler = { channel, data in
+            guard channel.channelName == RDPTerminalProtocol.channelName else { return }
+            terminalEventContinuation.yield(.data(channelID: channel.channelID, data))
+        }
+        let onDynamicChannelClose: RDPDynamicChannelCloseHandler = { channel in
+            guard channel.channelName == RDPTerminalProtocol.channelName else { return }
+            terminalEventContinuation.yield(.closed(channelID: channel.channelID))
+        }
         let onInputReady: @Sendable (RDPInputSession) -> Void = { [weak self] session in
             Task { @MainActor [weak self] in
                 self?.inputBecameReady(session, generation: generation)
@@ -298,6 +342,9 @@ public final class RDPBackend: KVMBackend {
                 onRemotePointer: onRemotePointer,
                 onInputReady: onInputReady,
                 onDisplayControlReady: onDisplayControlReady,
+                onDynamicChannelOpen: onDynamicChannelOpen,
+                onDynamicChannelData: onDynamicChannelData,
+                onDynamicChannelClose: onDynamicChannelClose,
                 onClipboardReady: onClipboardReady,
                 onClipboardText: onClipboardText,
                 onCertificate: certHandler,
@@ -306,6 +353,7 @@ public final class RDPBackend: KVMBackend {
                 cancellation: cancellation
             )
             decodeQueue.cancel()
+            terminalEventContinuation.finish()
             finished.signal()
             let pinError = pinErrorBox.value
             let untrustedCert = untrustedCertBox.value
@@ -389,6 +437,11 @@ public final class RDPBackend: KVMBackend {
         pointerMapper.reset()
         textClipboard.isAvailable = false
         remoteClipboardText = nil
+        terminalEventContinuation?.finish()
+        terminalEventContinuation = nil
+        terminalEventTask?.cancel()
+        terminalEventTask = nil
+        terminalController.reset(reason: "Disconnected")
 
         if let pinError {
             // Certificate pin mismatch is terminal: never auto-reconnect.
@@ -570,6 +623,11 @@ public final class RDPBackend: KVMBackend {
         clipboardSession = nil
         textClipboard.isAvailable = false
         remoteClipboardText = nil
+        terminalEventContinuation?.finish()
+        terminalEventContinuation = nil
+        terminalEventTask?.cancel()
+        terminalEventTask = nil
+        terminalController.reset(reason: "Disconnected")
         guard let run = activeRun else { return }
         activeRun = nil
         // Off the main actor: cancelling waits for the session thread, and a

@@ -93,13 +93,24 @@ public final class Session {
     public func cancelFileDrop() { jetKVM?.cancelFileDrop() }
     public func cancelFileDrop(item id: Int) { jetKVM?.cancelFileDrop(item: id) }
 
-    /// Whether the host's OS Services sender offers shells (JetKVM).
-    public var canOpenTerminal: Bool { jetKVM?.canOpenGuestTerminal ?? false }
+    /// Whether the host currently offers a shell (JetKVM OS Services or RDP `rdpty`).
+    public var canOpenTerminal: Bool {
+        if let jetKVM { return jetKVM.canOpenGuestTerminal }
+        if let rdp { return rdp.canOpenGuestTerminal }
+        return false
+    }
+
+    /// Maximum concurrent host shells supported by the active backend.
+    public var terminalLimit: Int {
+        if let rdp { return rdp.guestTerminalLimit }
+        return 4
+    }
 
     /// A new shell on the host, as its desktop user.
     public func openTerminal() async throws -> GuestTerminal {
-        guard let jetKVM else { throw GuestTerminalError.unavailable }
-        return try await jetKVM.openGuestTerminal()
+        if let jetKVM { return try await jetKVM.openGuestTerminal() }
+        if let rdp { return try await rdp.openGuestTerminal() }
+        throw GuestTerminalError.unavailable
     }
 
     // MARK: - Power control (backend-agnostic)
@@ -129,6 +140,7 @@ public final class Session {
     /// Down-cast to the JetKVM backend. The read of `backend` keeps
     /// Observation tracking intact for the forwarded properties above.
     private var jetKVM: JetKVMBackend? { backend as? JetKVMBackend }
+    private var rdp: RDPBackend? { backend as? RDPBackend }
 
     // MARK: - Lifecycle
 
