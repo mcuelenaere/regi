@@ -48,11 +48,12 @@ broker and WebSocket gateway) via a pure-Swift fork of [RDPKit](https://github.c
 - **Pointer lock.** An optional mode for FPS / CAD work that pins the cursor
   and sends raw relative motion, so the host cursor doesn't walk away from
   yours on multi-monitor hosts.
-- **Host terminal** *(JetKVM)*. With OS Services on the host, ⌘T (or
-  Terminal in the status bar) opens a panel under the video with up to four
-  shells on the host, as its logged-in user, like the JetKVM web UI's
-  terminal. Their tabs sit in the status bar: click the one showing to hide
-  the panel (the shells keep running), and a tab's × ends its shell.
+- **Host terminal** *(JetKVM, RDP)*. With OS Services on a JetKVM host or
+  `rdpty` running inside a Windows RDP session, ⌘T (or Terminal in the status
+  bar) opens a panel under the video with shells on the host, as its logged-in
+  user (up to four on JetKVM, up to 32 multiplexed over `rdpty::v1` on RDP). Their
+  tabs sit in the status bar: click the one showing to hide the panel (the
+  shells keep running), and a tab's × ends its shell.
 - **Clipboard and file transfer** *(JetKVM)*. With OS Services firmware,
   text syncs both ways and files dropped onto the video land in the host's
   Downloads folder, each with its own cancel button.
@@ -82,7 +83,7 @@ broker and WebSocket gateway) via a pure-Swift fork of [RDPKit](https://github.c
 | Power control | ATX | — | XVP, if the server offers it | — |
 | Clipboard sync | Text | — | Text | Text |
 | File transfer | ✓ | — | — | — |
-| Host terminal | ✓ | — | — | — |
+| Host terminal | ✓ | — | — | ✓ (`rdpty`) |
 | Bandwidth gate | ✓ | — | ✓ | — |
 | Link to the device's web interface | ✓ | ✓ | — | — |
 
@@ -131,6 +132,9 @@ for session-ID-0 logons).
   remote pointer shapes rendered natively. Keys go as scancodes, so Windows
   applies its own layout.
 - **Clipboard.** Unicode text, both ways.
+- **Host terminal.** Automatically available when `rdpty` is running inside the
+  Windows session (`rdpty::v1` over DRDYNVC), exposing a native ConPTY shell
+  in Regi's terminal panel and to MCP scripts when enabled.
 - **Not supported.** Audio, drives, printers, file copy, and multiple monitors.
 
 ## MCP server

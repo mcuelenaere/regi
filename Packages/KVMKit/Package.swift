@@ -27,9 +27,10 @@ let package = Package(
         // separately downloaded Metal toolchain.
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.5"),
         // Pure-Swift RDP library; forked from steelbrain/RDPKit
-        // (branch steelbrain/add-avd-support) to add AVD gateway brokering,
-        // WebSocket transport, onServerRedirection hook, and session-0 fix.
-        .package(url: "https://github.com/mcuelenaere/RDPKit", revision: "8c1c970372c6f84db1b795b8f27cae86a78344ff"),
+        // (branch feat/custom-dynamic-channels, on top of steelbrain/add-avd-support)
+        // to add AVD gateway brokering, WebSocket transport, onServerRedirection
+        // hook, session-0 fix, and custom dynamic virtual channels (for rdpty::v1).
+        .package(url: "https://github.com/mcuelenaere/RDPKit", revision: "525d424e0a09319c241ee4848e50ed09e1ca8b2a"),
     ],
     targets: [
         // Shared abstraction with zero external dependencies: the KVMBackend

@@ -25,7 +25,7 @@ struct MCPSettingsView: View {
             Section {
                 Toggle("Allow scripts to use host terminals", isOn: $terminalsEnabled)
             } footer: {
-                Text("Lets scripts open shells on a host and type into them, yours included, as the user logged in there. They run in the terminal panel of the session window, where you see everything typed and printed. Needs a JetKVM whose host runs OS Services. Typing is listed under Activity.")
+                Text("Lets scripts open shells on a host and type into them, yours included, as the user logged in there. They run in the terminal panel of the session window, where you see everything typed and printed. Needs a JetKVM whose host runs OS Services, or an RDP host running rdpty. Typing is listed under Activity.")
             }
 
             Section {

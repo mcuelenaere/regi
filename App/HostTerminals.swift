@@ -47,6 +47,7 @@ final class HostTerminals {
     }
 
     var canOpen: Bool { session?.canOpenTerminal == true }
+    var limit: Int { session?.terminalLimit ?? Self.limit }
 
     /// ⌘T: show or hide the panel; with no shell yet, open one of yours.
     func toggle() {
@@ -87,8 +88,12 @@ final class HostTerminals {
         openError = nil
         do {
             guard let session else { throw GuestTerminalError.unavailable }
-            guard tabs.filter({ $0.ended == nil }).count < Self.limit else {
-                throw HostTerminalError("the host runs at most \(Self.limit) terminals; close one first")
+            let limit = session.terminalLimit
+            guard tabs.filter({ $0.ended == nil }).count < limit else {
+                let message = limit == 1
+                    ? "this host runs one terminal at a time; close it first"
+                    : "the host runs at most \(limit) terminals; close one first"
+                throw HostTerminalError(message)
             }
             let guest = try await session.openTerminal()
             let tab = HostTerminal(id: nextID, guest: guest, opener: opener)
