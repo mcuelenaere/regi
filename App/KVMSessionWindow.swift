@@ -232,16 +232,23 @@ struct KVMSessionWindow: View {
             useTLS: sessionID.useTLS,
             allowSelfSignedCertificate: trustStore.isTrusted(sessionID.host),
             kind: sessionID.kind,
-            username: (sessionID.kind == .piKVM || sessionID.kind == .vnc) ? sessionID.username : nil
+            username: (sessionID.kind == .piKVM || sessionID.kind == .vnc || sessionID.kind == .rdp)
+                ? sessionID.username : nil,
+            connectionFile: sessionID.connectionFile
         )
     }
 
     /// Keychain key for this session's password. VNC servers commonly run
     /// several displays on one host (5900, 5901, …) with different passwords,
     /// so key `.vnc` by host:port; other kinds stay keyed by host alone (so
-    /// TLS-trust and mDNS flows keep matching).
+    /// TLS-trust and mDNS flows keep matching). An RDP password is the
+    /// Windows user's, so key it by user too.
     private var passwordVaultKey: String {
-        sessionID.kind == .vnc ? "\(sessionID.host):\(sessionID.port)" : sessionID.host
+        switch sessionID.kind {
+        case .vnc: return "\(sessionID.host):\(sessionID.port)"
+        case .rdp: return "\(sessionID.username)@\(sessionID.host)"
+        case .jetKVM, .piKVM: return sessionID.host
+        }
     }
 
     private func connect() async {
@@ -309,6 +316,7 @@ extension KVMSessionWindowID {
     /// TCP (no scheme), so it shows bare host:port.
     var urlString: String {
         if kind == .vnc { return "\(host):\(port)" }
+        if kind == .rdp { return port == 3389 ? host : "\(host):\(port)" }
         let scheme = useTLS ? "https" : "http"
         let usingDefaultPort = (useTLS && port == 443) || (!useTLS && port == 80)
         return usingDefaultPort ? "\(scheme)://\(host)" : "\(scheme)://\(host):\(port)"

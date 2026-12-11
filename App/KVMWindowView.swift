@@ -343,7 +343,8 @@ struct KVMWindowView: View {
                     renderer: renderer,
                     session: session,
                     pointerLocked: pointerLock.state == .enabled,
-                    hideCursorOverVideo: hideCursorOverVideo
+                    hideCursorOverVideo: hideCursorOverVideo,
+                    remoteCursor: session.remoteCursor
                 )
             } else if videoSignalError == nil {
                 ProgressView("Waiting for video…")
@@ -748,6 +749,7 @@ private struct KVMVideoRepresentable: NSViewRepresentable {
     let session: Session
     let pointerLocked: Bool
     let hideCursorOverVideo: Bool
+    let remoteCursor: RemoteCursor?
 
     private func attach(to view: KVMVideoView) {
         view.attach(renderer: renderer)
@@ -758,6 +760,7 @@ private struct KVMVideoRepresentable: NSViewRepresentable {
         view.setSession(session)
         view.pointerLocked = pointerLocked
         view.hideCursorOverVideo = hideCursorOverVideo
+        view.setRemoteCursor(remoteCursor)
         attach(to: view)
         return view
     }
@@ -766,6 +769,7 @@ private struct KVMVideoRepresentable: NSViewRepresentable {
         nsView.setSession(session)
         nsView.pointerLocked = pointerLocked
         nsView.hideCursorOverVideo = hideCursorOverVideo
+        nsView.setRemoteCursor(remoteCursor)
         attach(to: nsView)
         // SwiftUI re-runs updateNSView whenever observed Session
         // state changes. Tell the NSView to reconsider its

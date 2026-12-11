@@ -26,6 +26,10 @@ let package = Package(
         // no plugin but compiles a Metal shader, which needs Xcode's
         // separately downloaded Metal toolchain.
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.5"),
+        // Pure-Swift RDP library; forked from steelbrain/RDPKit
+        // (branch steelbrain/add-avd-support) to add AVD gateway brokering,
+        // WebSocket transport, onServerRedirection hook, and session-0 fix.
+        .package(url: "https://github.com/mcuelenaere/RDPKit", revision: "8c1c970372c6f84db1b795b8f27cae86a78344ff"),
     ],
     targets: [
         // Shared abstraction with zero external dependencies: the KVMBackend
@@ -68,10 +72,22 @@ let package = Package(
         // VNC backend: RFB 3.8 over TCP, locally decoded. No WebRTC.
         .target(name: "VNCKit", dependencies: ["KVMCore"]),
 
+        // RDP backend, including Azure Virtual Desktop with Microsoft Entra ID.
+        // Not named RDPKit: that is the upstream library's module name.
+        .target(
+            name: "RDPBackendKit",
+            dependencies: [
+                "KVMCore",
+                .product(name: "RDPKit", package: "RDPKit"),
+                .product(name: "RDPKitAppKit", package: "RDPKit"),
+                .product(name: "RDPKitAVD", package: "RDPKit"),
+            ]
+        ),
+
         // Umbrella: the device-agnostic Session façade + re-exports.
         .target(
             name: "KVMKit",
-            dependencies: ["KVMCore", "KVMWebRTC", "JetKVMKit", "PiKVMKit", "VNCKit"]
+            dependencies: ["KVMCore", "KVMWebRTC", "JetKVMKit", "PiKVMKit", "VNCKit", "RDPBackendKit"]
         ),
 
         .testTarget(name: "KVMCoreTests", dependencies: ["KVMCore"]),
@@ -82,5 +98,15 @@ let package = Package(
         // KeyMap to assert both keymaps cover the same kVK keys.
         .testTarget(name: "PiKVMKitTests", dependencies: ["PiKVMKit", "KVMCore", "JetKVMKit"]),
         .testTarget(name: "VNCKitTests", dependencies: ["VNCKit", "KVMCore"]),
+        .testTarget(
+            name: "RDPBackendKitTests",
+            dependencies: [
+                "RDPBackendKit",
+                "KVMCore",
+                .product(name: "RDPKit", package: "RDPKit"),
+                .product(name: "RDPKitAppKit", package: "RDPKit"),
+                .product(name: "RDPKitAVD", package: "RDPKit"),
+            ]
+        ),
     ]
 )

@@ -1,4 +1,4 @@
-Regi — a native macOS client for JetKVM, PiKVM and VNC
+Regi — a native macOS client for JetKVM, PiKVM, VNC and RDP
 Copyright (C) 2026 Maurus Cuelenaere
 
 This program is free software: you can redistribute it and/or modify it
@@ -56,6 +56,19 @@ licenses:
   mattt/eventsource (linked by the MCP Swift SDK)
     MIT License. Copyright 2025 Mattt (https://mat.tt).
     https://github.com/mattt/eventsource
+
+  steelbrain/RDPKit (via the mcuelenaere/RDPKit fork, adding Azure Virtual
+  Desktop gateway brokering and WebSocket transport)
+    MIT License.
+    https://github.com/steelbrain/RDPKit
+    https://github.com/mcuelenaere/RDPKit
+
+  apple/swift-nio, apple/swift-nio-ssl, apple/swift-collections,
+  apple/swift-atomics (linked by RDPKit)
+    Apache License 2.0 (BoringSSL inside swift-nio-ssl carries OpenSSL/ISC/MIT
+    terms; see swift-nio-ssl's LICENSE).
+    https://github.com/apple/swift-nio
+    https://github.com/apple/swift-nio-ssl
 
   Microsoft OmniParser icon_detect model (the UI element detector,
   converted to Core ML by Tools/ui-detector/convert.py)

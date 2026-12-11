@@ -12,7 +12,7 @@ import SwiftUI
 @MainActor
 enum MCPTools {
     static let instructions = """
-        Regi shows remote computers through KVM-over-IP devices (JetKVM, PiKVM, VNC), one window per \
+        Regi shows remote computers through KVM-over-IP devices (JetKVM, PiKVM), VNC and RDP, one window per \
         session, and lets you operate them. Use list_hosts and open_session to connect, then do the work with \
         run_script: one JavaScript call reads the screen with on-device OCR, types, clicks and waits for text, \
         so a sequence of steps is one call. Use screenshot to see what OCR can't read. Coordinates are \
@@ -104,14 +104,33 @@ enum MCPTools {
     // MARK: - Hosts and sessions
 
     private static func listHosts() async throws -> Outcome {
-        let hosts: [Value] = MCPHost.shared.hostStore.hosts.map { host in
-            ["id": .string(hostID(host)), "name": .string(host.displayName), "kind": .string(host.kind.displayName),
-             "session_open": .bool(MCPHost.shared.session(for: KVMSessionWindowID(saved: host)) != nil)]
+        let hosts: [Value] = hostEntries(in: MCPHost.shared.hostStore.hosts).map { entry in
+            let host = entry.host
+            return ["id": .string(entry.id), "name": .string(host.displayName), "kind": .string(host.kind.displayName),
+                    "session_open": .bool(MCPHost.shared.session(for: KVMSessionWindowID(saved: host)) != nil)]
         }
         return Outcome(content: [json(.array(hosts))], summary: "\(hosts.count) hosts")
     }
 
-    private static func hostID(_ host: SavedHost) -> String { "\(host.host):\(host.port)" }
+    /// Stable, unique MCP id for each saved host: `host:port` for JetKVM/PiKVM/VNC,
+    /// `user@host:port` for RDP when a username is set, plus `#2`, `#3`, … if two
+    /// saved entries still share the same base (e.g. two AVD `.rdp` files with the
+    /// same `full address` and user).
+    private static func hostEntries(in hosts: [SavedHost]) -> [(id: String, host: SavedHost)] {
+        var seen: [String: Int] = [:]
+        return hosts.map { host in
+            let base: String
+            if host.kind == .rdp, !host.username.isEmpty {
+                base = "\(host.username)@\(host.host):\(host.port)"
+            } else {
+                base = "\(host.host):\(host.port)"
+            }
+            let count = (seen[base] ?? 0) + 1
+            seen[base] = count
+            let id = count == 1 ? base : "\(base)#\(count)"
+            return (id: id, host: host)
+        }
+    }
 
     /// SwiftUI's `openWindow`, which `HostsView` hands over when it appears.
     /// Regi can launch with no windows at all, so open the Hosts window if it
@@ -127,10 +146,21 @@ enum MCPTools {
 
     private static func openSession(_ a: Args) async throws -> Outcome {
         let wanted = try a.required("host")
-        let store = MCPHost.shared.hostStore
-        guard let host = store.hosts.first(where: { hostID($0) == wanted })
-            ?? store.hosts.first(where: { $0.displayName.caseInsensitiveCompare(wanted) == .orderedSame })
-        else { throw Failure("no saved host \"\(wanted)\"; see list_hosts") }
+        let entries = hostEntries(in: MCPHost.shared.hostStore.hosts)
+        let host: SavedHost
+        if let exact = entries.first(where: { $0.id == wanted }) {
+            host = exact.host
+        } else {
+            let nameMatches = entries.filter { $0.host.displayName.caseInsensitiveCompare(wanted) == .orderedSame }
+            if nameMatches.count > 1 {
+                let ids = nameMatches.map(\.id).joined(separator: ", ")
+                throw Failure("ambiguous host \"\(wanted)\"; pass one of the ids from list_hosts: \(ids)")
+            }
+            guard let matched = nameMatches.first?.host else {
+                throw Failure("no saved host \"\(wanted)\"; see list_hosts")
+            }
+            host = matched
+        }
 
         let windowID = KVMSessionWindowID(saved: host)
         // An already-open window is just brought forward.
@@ -463,14 +493,15 @@ enum MCPTools {
 
         return [
             Tool(name: "list_hosts",
-                 description: "Saved hosts in Regi (JetKVM, PiKVM and VNC devices), with whether each has an open session. Pass an id to open_session.",
+                 description: "Saved hosts in Regi (JetKVM, PiKVM, VNC and RDP), with whether each has an open session. Pass an id to open_session.",
                  inputSchema: object([:]), annotations: readOnly),
             Tool(name: "open_session",
                  description: """
                     Open a saved host in a Regi window and connect; the user sees the window. Waits up to 15 s for the \
                     connection to settle, then returns the session as list_sessions describes it (id, state, framebuffer \
                     size, …). If the state says Regi is waiting for a password or a certificate decision, the user has to \
-                    answer in that window: check back with list_sessions.
+                    answer in that window: check back with list_sessions. An RDP host behind Microsoft Entra may also \
+                    open a Microsoft sign-in window, the first time or once the sign-in expires; the user completes it.
                     """,
                  inputSchema: object(["host": property("string", "A host id from list_hosts (host:port), or the host's name.")],
                                      required: ["host"]),

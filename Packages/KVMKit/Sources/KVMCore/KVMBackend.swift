@@ -55,6 +55,9 @@ public enum DeviceKind: String, Sendable, Codable, Hashable, CaseIterable {
     /// A plain RFB server reachable over TCP (QEMU/libvirt `-vnc`, Proxmox
     /// VM consoles reached via their QEMU VNC port, etc.).
     case vnc
+    /// A Remote Desktop host described by an imported .rdp file; so far the
+    /// Azure Virtual Desktop kind, with Microsoft Entra sign-in.
+    case rdp
 
     /// Human-facing label for the device family (used in the host list
     /// and the add-host form).
@@ -63,6 +66,7 @@ public enum DeviceKind: String, Sendable, Codable, Hashable, CaseIterable {
         case .jetKVM: return "JetKVM"
         case .piKVM: return "PiKVM"
         case .vnc: return "VNC"
+        case .rdp: return "RDP"
         }
     }
 }
@@ -151,6 +155,14 @@ public struct KVMCapabilities: Sendable, Equatable {
     )
 }
 
+/// Remote pointer shape reported by a backend (e.g. RDP server pointer
+/// updates). `nil` means the backend does not drive the local cursor.
+public enum RemoteCursor: Equatable, Sendable {
+    case hidden
+    case systemDefault
+    case rgba(width: Int, height: Int, bytesPerRow: Int, pixels: Data, hotSpotX: Int, hotSpotY: Int)
+}
+
 /// The behaviour `Session` delegates to per device kind. Implemented by
 /// `JetKVMBackend` (WebRTC + HID-RPC + JSON-RPC) and `PiKVMBackend`
 /// (Janus WebRTC video + `/api/ws` JSON input). The backend owns the
@@ -192,6 +204,16 @@ public protocol KVMBackend: AnyObject {
     /// live session.
     var webInterfaceURL: URL? { get }
 
+    /// Remote pointer shape when the backend renders the cursor client-side
+    /// (RDP) rather than baking it into the video stream. Nil elsewhere.
+    var remoteCursor: RemoteCursor? { get }
+
+    /// True when the backend dynamically resizes the remote desktop to fit the
+    /// Regi window (e.g. RDP Display Control). When true, the App forwards view
+    /// size changes instead of locking the macOS window to the initial aspect.
+    var supportsDynamicDesktopResize: Bool { get }
+    func setPreferredDesktopSize(width: Int, height: Int)
+
     // Lifecycle
     func connect(endpoint: DeviceEndpoint, password: String?) async
     func disconnect() async
@@ -225,4 +247,11 @@ public extension KVMBackend {
 
     /// Backends fronting a device with no web UI of its own (VNC) inherit this.
     var webInterfaceURL: URL? { nil }
+
+    /// Backends whose video stream includes the host cursor (JetKVM, PiKVM, VNC) inherit this.
+    var remoteCursor: RemoteCursor? { nil }
+
+    /// Backends with a fixed remote framebuffer inherit these no-op defaults.
+    var supportsDynamicDesktopResize: Bool { false }
+    func setPreferredDesktopSize(width: Int, height: Int) {}
 }

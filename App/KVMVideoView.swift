@@ -38,6 +38,10 @@ final class KVMVideoView: NSView {
     /// the host-rendered cursor alone (no double-cursor look).
     /// Driven by an @AppStorage toggle in KVMWindowView.
     var hideCursorOverVideo: Bool = false
+    /// Remote pointer shape driven by backends whose video stream does not
+    /// bake in the cursor (RDP). Nil for JetKVM/PiKVM/VNC.
+    private var remoteCursor: RemoteCursor?
+    private var cachedRemoteNSCursor: NSCursor?
 
     /// Trackpad-scroll accumulator. macOS trackpads fire at
     /// 60-120 Hz with sub-detent deltas; emitting one HID wheel
@@ -105,6 +109,18 @@ final class KVMVideoView: NSView {
     /// the SwiftUI-owned `Session` lifetime drives release.
     func setSession(_ session: Session?) {
         self.session = session
+        reportPreferredDesktopSize()
+    }
+
+    /// Update the remote cursor shape (RDP). Rebuilds the cached `NSCursor`
+    /// only when the shape actually changes and updates immediately if the
+    /// mouse is already inside the rendered video rect.
+    func setRemoteCursor(_ cursor: RemoteCursor?) {
+        guard cursor != remoteCursor else { return }
+        remoteCursor = cursor
+        cachedRemoteNSCursor = cursor.flatMap(Self.makeNSCursor(from:))
+        refreshCursorRects()
+        applyActiveVideoCursorIfHovered()
     }
 
     /// Embed a backend-supplied video renderer, replacing any previous one.
@@ -189,6 +205,7 @@ final class KVMVideoView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         configureAccessibility()
+        reportPreferredDesktopSize()
         // Drop any prior didBecomeKey observer (we may be moving from
         // one window to another, e.g. SwiftUI re-parenting on
         // representable updates).
@@ -529,23 +546,94 @@ final class KVMVideoView: NSView {
     /// default. When pointer-lock is engaged, the cursor is hidden
     /// unconditionally via `NSCursor.hide()` in PointerLockManager
     /// regardless of this flag.
-    private var shouldHideCursorOverVideo: Bool {
-        guard hideCursorOverVideo else { return false }
+    override func layout() {
+        super.layout()
+        reportPreferredDesktopSize()
+    }
+
+    private func reportPreferredDesktopSize() {
+        guard let session else { return }
+        let w = Int(bounds.width.rounded())
+        let h = Int(bounds.height.rounded())
+        guard w >= 200, h >= 200 else { return }
+        session.setPreferredDesktopSize(width: w, height: h)
+    }
+
+    /// Whether video is actively flowing and free of overlay/no-signal cards,
+    /// so custom/hidden video cursors should apply over `videoContentRect`.
+    private var isVideoActiveForCursor: Bool {
         guard renderer != nil else { return false }
         guard session?.hasReceivedFirstFrame == true else { return false }
         if let err = session?.videoState?.error, !err.isEmpty { return false }
         return true
     }
 
+    /// Cursor to display over `videoContentRect`, or nil for the normal macOS cursor.
+    /// Remote-cursor backends (RDP) always show the host's cursor shape because
+    /// the video stream has no cursor baked in; other backends optionally hide
+    /// the local cursor when `hideCursorOverVideo` is enabled.
+    private var effectiveVideoCursor: NSCursor? {
+        guard isVideoActiveForCursor else { return nil }
+        if remoteCursor != nil {
+            return cachedRemoteNSCursor ?? NSCursor.arrow
+        }
+        return hideCursorOverVideo ? Self.invisibleCursor : nil
+    }
+
     override func resetCursorRects() {
         super.resetCursorRects()
-        guard shouldHideCursorOverVideo else { return }
-        // Limit the invisible-cursor rect to the actual rendered
-        // video sub-rect. Letterbox/pillarbox bands keep the normal
-        // cursor so the user can see they're outside the stream.
+        guard let cursor = effectiveVideoCursor else { return }
+        // Limit the video cursor rect to the actual rendered video sub-rect.
+        // Letterbox/pillarbox bands keep the normal cursor so the user can see
+        // they're outside the stream.
         let rect = videoContentRect
         if rect.width > 0, rect.height > 0 {
-            addCursorRect(rect, cursor: Self.invisibleCursor)
+            addCursorRect(rect, cursor: cursor)
+        }
+    }
+
+    /// Immediately apply the new cursor when the mouse is already sitting inside
+    /// `videoContentRect`, so border resize arrows appear without waiting for a
+    /// cursor-rect boundary crossing.
+    private func applyActiveVideoCursorIfHovered() {
+        guard !pointerLocked, let window, window.isKeyWindow else { return }
+        let local = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        guard videoContentRect.contains(local) else { return }
+        (effectiveVideoCursor ?? NSCursor.arrow).set()
+    }
+
+    private static func makeNSCursor(from cursor: RemoteCursor) -> NSCursor? {
+        switch cursor {
+        case .hidden:
+            return Self.invisibleCursor
+        case .systemDefault:
+            return NSCursor.arrow
+        case let .rgba(width, height, bytesPerRow, pixels, hotSpotX, hotSpotY):
+            guard width > 0, height > 0,
+                  let provider = CGDataProvider(data: pixels as CFData),
+                  let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+                  let cgImage = CGImage(
+                      width: width,
+                      height: height,
+                      bitsPerComponent: 8,
+                      bitsPerPixel: 32,
+                      bytesPerRow: bytesPerRow,
+                      space: colorSpace,
+                      bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                      provider: provider,
+                      decode: nil,
+                      shouldInterpolate: false,
+                      intent: .defaultIntent
+                  )
+            else {
+                return nil
+            }
+            let image = NSImage(cgImage: cgImage, size: NSSize(width: width, height: height))
+            let clampedHotSpot = NSPoint(
+                x: min(max(hotSpotX, 0), width - 1),
+                y: min(max(hotSpotY, 0), height - 1)
+            )
+            return NSCursor(image: image, hotSpot: clampedHotSpot)
         }
     }
 
@@ -601,11 +689,10 @@ extension KVMVideoView {
         let newAspect = size.width / size.height
         // Resize the window to match the video aspect on each genuine
         // aspect change — typically the first frame, or a host
-        // resolution change mid-session. Matching aspect already
-        // (within 1%) means no work needed; this also preserves the
-        // user's manual window resize across reconnects when the
-        // aspect they picked already fits.
-        if abs(newAspect - previousAspect) > 0.01 {
+        // resolution change mid-session. Skip for backends that dynamically
+        // resize the remote desktop to fit our window (RDP Display Control),
+        // so the window never snaps back against the user's drag.
+        if session?.supportsDynamicDesktopResize != true, abs(newAspect - previousAspect) > 0.01 {
             DispatchQueue.main.async { [weak self] in
                 self?.resizeWindowToVideoAspect(newAspect)
             }
