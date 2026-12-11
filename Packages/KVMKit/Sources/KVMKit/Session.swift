@@ -54,8 +54,8 @@ public final class Session {
     public var remoteCursor: RemoteCursor? { backend?.remoteCursor }
     public var supportsDynamicDesktopResize: Bool { backend?.supportsDynamicDesktopResize ?? false }
 
-    public func setPreferredDesktopSize(width: Int, height: Int, backingScaleFactor: CGFloat) {
-        backend?.setPreferredDesktopSize(width: width, height: height, backingScaleFactor: backingScaleFactor)
+    public func setPreferredDesktopSize(width: Int, height: Int) {
+        backend?.setPreferredDesktopSize(width: width, height: height)
     }
 
     // MARK: - JetKVM-only state (neutral defaults elsewhere)

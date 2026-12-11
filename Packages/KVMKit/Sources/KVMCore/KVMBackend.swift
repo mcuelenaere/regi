@@ -212,7 +212,7 @@ public protocol KVMBackend: AnyObject {
     /// Regi window (e.g. RDP Display Control). When true, the App forwards view
     /// size changes instead of locking the macOS window to the initial aspect.
     var supportsDynamicDesktopResize: Bool { get }
-    func setPreferredDesktopSize(width: Int, height: Int, backingScaleFactor: CGFloat)
+    func setPreferredDesktopSize(width: Int, height: Int)
 
     // Lifecycle
     func connect(endpoint: DeviceEndpoint, password: String?) async
@@ -253,5 +253,5 @@ public extension KVMBackend {
 
     /// Backends with a fixed remote framebuffer inherit these no-op defaults.
     var supportsDynamicDesktopResize: Bool { false }
-    func setPreferredDesktopSize(width: Int, height: Int, backingScaleFactor: CGFloat) {}
+    func setPreferredDesktopSize(width: Int, height: Int) {}
 }

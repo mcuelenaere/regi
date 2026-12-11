@@ -443,7 +443,7 @@ public final class RDPBackend: KVMBackend {
         }.value
     }
 
-    public func setPreferredDesktopSize(width: Int, height: Int, backingScaleFactor _: CGFloat) {
+    public func setPreferredDesktopSize(width: Int, height: Int) {
         guard width >= 200, height >= 200 else { return }
         let clamped = Self.clampedDesktopSize(width: width, height: height)
         preferredDesktopSize = clamped
@@ -539,7 +539,6 @@ public final class RDPBackend: KVMBackend {
         let deltaDecodeMs = snap.decodeTimeMs - anchor.snapshot.decodeTimeMs
         let fps = Double(deltaFrames) / dt
         let decodePerFrameMs = deltaFrames > 0 ? deltaDecodeMs / Double(deltaFrames) : nil
-        let frameIntervalMs = deltaFrames > 0 ? (dt / Double(deltaFrames)) * 1000 : nil
         let codec = snap.lastCodecName.map(Self.codecDisplayName) ?? latestStats?.codec
 
         let sample = ConnectionStats(
@@ -555,7 +554,7 @@ public final class RDPBackend: KVMBackend {
             totalFreezesDurationSec: 0,
             decodeTimePerFrameMs: decodePerFrameMs,
             playbackDelayMs: nil,
-            endToEndLatencyMs: frameIntervalMs,
+            endToEndLatencyMs: nil,
             traffic: [.other: ByteCounts(received: snap.bytesReceived, sent: 0)]
         )
         latestStats = sample
@@ -720,86 +719,103 @@ private final class RDPStatsCounters: @unchecked Sendable {
 
 // MARK: - Frame presentation (serial on RDPFrameDecodeQueue)
 
-/// Converts decoded `CVImageBuffer`s to opaque 32-bit BGRA rows and hands the
-/// top-left `frame.width`×`frame.height` region to `VideoFramePresenter`.
+/// Converts decoded `CVImageBuffer`s directly into `VideoFramePresenter`'s
+/// pooled IOSurface-backed 32-bit BGRA buffers, cropping to the top-left
+/// `frame.width`×`frame.height` region with no intermediate staging copy.
 /// Only accessed on `RDPFrameDecodeQueue`'s serial queue.
-private final class RDPFrameConverter: @unchecked Sendable {
+final class RDPFrameConverter: @unchecked Sendable {
     private lazy var ciContext = CIContext()
-    private var scratchBGRA: [UInt32] = []
+    private let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
 
     func present(
         _ presentation: RDPDecodedFramePresentation,
         to presenter: VideoFramePresenter,
         pointerMapper: RDPPointerMapper
     ) {
-        let pixelBuffer = presentation.imageBuffer
+        present(
+            pixelBuffer: presentation.imageBuffer,
+            frameWidth: Int(presentation.frame.width),
+            frameHeight: Int(presentation.frame.height),
+            to: presenter,
+            pointerMapper: pointerMapper
+        )
+    }
+
+    func present(
+        pixelBuffer: CVPixelBuffer,
+        frameWidth: Int,
+        frameHeight: Int,
+        to presenter: VideoFramePresenter,
+        pointerMapper: RDPPointerMapper
+    ) {
         let bufferWidth = CVPixelBufferGetWidth(pixelBuffer)
         let bufferHeight = CVPixelBufferGetHeight(pixelBuffer)
-        let width = min(Int(presentation.frame.width), bufferWidth)
-        let height = min(Int(presentation.frame.height), bufferHeight)
+        let width = min(frameWidth, bufferWidth)
+        let height = min(frameHeight, bufferHeight)
         guard width > 0, height > 0 else { return }
 
-        let pixelCount = width * height
-        if scratchBGRA.count < pixelCount {
-            scratchBGRA = [UInt32](repeating: 0, count: pixelCount)
-        }
-        let dstBytesPerRow = width * 4
-
-        if CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA {
-            CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
-            defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
-            guard let srcBase = CVPixelBufferGetBaseAddress(pixelBuffer) else { return }
-            let srcBytesPerRow = CVPixelBufferGetBytesPerRow(pixelBuffer)
-            guard srcBytesPerRow >= dstBytesPerRow else { return }
-
-            scratchBGRA.withUnsafeMutableBytes { dstBuffer in
-                guard let dstBase = dstBuffer.baseAddress else { return }
-                for row in 0 ..< height {
-                    let srcRow = srcBase.advanced(by: row * srcBytesPerRow).assumingMemoryBound(to: UInt32.self)
-                    let dstRow = dstBase.advanced(by: row * dstBytesPerRow).assumingMemoryBound(to: UInt32.self)
-                    for col in 0 ..< width {
-                        // Force alpha to 0xFF (little-endian BGRA high byte) so transparent
-                        // XRGB pixels from RDP codecs never render see-through on CALayer.
-                        dstRow[col] = srcRow[col] | 0xFF00_0000
-                    }
-                }
-            }
-        } else {
-            // VideoToolbox direct H.264 surfaces can arrive as NV12 (420v/420f);
-            // convert the top-left frame rect into 32BGRA via Core Image.
-            scratchBGRA.withUnsafeMutableBytes { dstBuffer in
-                guard let dstBase = dstBuffer.baseAddress else { return }
-                let ciImage = CIImage(cvImageBuffer: pixelBuffer)
-                let bounds = CGRect(
-                    x: 0,
-                    y: CGFloat(bufferHeight - height),
-                    width: CGFloat(width),
-                    height: CGFloat(height)
-                )
-                ciContext.render(
-                    ciImage,
-                    toBitmap: dstBase,
-                    rowBytes: dstBytesPerRow,
-                    bounds: bounds,
-                    format: .BGRA8,
-                    colorSpace: CGColorSpaceCreateDeviceRGB()
-                )
-                let pixels = dstBase.assumingMemoryBound(to: UInt32.self)
-                for i in 0 ..< pixelCount {
-                    pixels[i] |= 0xFF00_0000
-                }
-            }
-        }
-
         pointerMapper.setFrameSize(width: width, height: height)
-        scratchBGRA.withUnsafeBytes { raw in
-            presenter.present(
-                source: UnsafeRawBufferPointer(rebasing: raw.prefix(pixelCount * 4)),
-                width: width,
-                height: height,
-                sourceBytesPerRow: dstBytesPerRow
+
+        let isBGRA = CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA
+        presenter.present(width: width, height: height) { dstBuffer in
+            if isBGRA {
+                return Self.copyOpaqueBGRA(
+                    from: pixelBuffer,
+                    to: dstBuffer,
+                    width: width,
+                    height: height
+                )
+            }
+            // VideoToolbox direct H.264 surfaces can arrive as NV12 (420v/420f);
+            // crop the top-left frame rect and render on GPU straight into the
+            // destination IOSurface buffer in sRGB (NV12 has implicit alpha 1.0).
+            var ciImage = CIImage(cvImageBuffer: pixelBuffer)
+            let cropY = CGFloat(bufferHeight - height)
+            if cropY != 0 || bufferWidth != width {
+                ciImage = ciImage
+                    .cropped(to: CGRect(x: 0, y: cropY, width: CGFloat(width), height: CGFloat(height)))
+                    .transformed(by: CGAffineTransform(translationX: 0, y: -cropY))
+            }
+            ciContext.render(
+                ciImage,
+                to: dstBuffer,
+                bounds: CGRect(x: 0, y: 0, width: width, height: height),
+                colorSpace: sRGBColorSpace
             )
+            return true
         }
+    }
+
+    private static func copyOpaqueBGRA(
+        from src: CVPixelBuffer,
+        to dst: CVPixelBuffer,
+        width: Int,
+        height: Int
+    ) -> Bool {
+        CVPixelBufferLockBaseAddress(src, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(src, .readOnly) }
+        CVPixelBufferLockBaseAddress(dst, [])
+        defer { CVPixelBufferUnlockBaseAddress(dst, []) }
+
+        guard let srcBase = CVPixelBufferGetBaseAddress(src),
+              let dstBase = CVPixelBufferGetBaseAddress(dst)
+        else { return false }
+
+        let srcBytesPerRow = CVPixelBufferGetBytesPerRow(src)
+        let dstBytesPerRow = CVPixelBufferGetBytesPerRow(dst)
+        let rowBytes = width * 4
+        guard srcBytesPerRow >= rowBytes, dstBytesPerRow >= rowBytes else { return false }
+
+        for row in 0 ..< height {
+            let srcRow = srcBase.advanced(by: row * srcBytesPerRow).assumingMemoryBound(to: UInt32.self)
+            let dstRow = dstBase.advanced(by: row * dstBytesPerRow).assumingMemoryBound(to: UInt32.self)
+            for col in 0 ..< width {
+                // Force alpha to 0xFF (little-endian BGRA high byte) so transparent
+                // XRGB pixels from RDP codecs never render see-through on CALayer.
+                dstRow[col] = srcRow[col] | 0xFF00_0000
+            }
+        }
+        return true
     }
 }
 

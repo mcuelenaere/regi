@@ -112,25 +112,26 @@ Regi assumes you've configured the device there at least once.
 
 ### RDP
 
-Built for Azure Virtual Desktop desktops behind Microsoft Entra ID, on top of
+Built for Azure Virtual Desktop desktops behind Microsoft Entra ID and direct
+Windows RDP servers, on top of
 [`mcuelenaere/RDPKit`](https://github.com/mcuelenaere/RDPKit) (a fork of
 [`steelbrain/RDPKit`](https://github.com/steelbrain/RDPKit) that adds the AVD
 orchestration broker, WebSocket gateway transport, redirect hook, and a fix
-for session-ID-0 logons). Other `.rdp` files may work, but only Azure Virtual
-Desktop has been tested.
+for session-ID-0 logons).
 
 - **Adding a host.** Import the desktop's `.rdp` or `.rdpw` file and enter
   the Windows user. Regi keeps the file and hands it to `RDPKitAVD`.
-- **Signing in.** The first connection opens a Microsoft sign-in window. Regi
-  keeps the sign-in in your Keychain, so later connections, including ones
-  an MCP client opens, need no browser until Microsoft makes you sign in
-  again. The Windows password is asked for once and kept in the Keychain,
-  as for the other backends.
-- **Display and typing.** The desktop is sized to your main screen when the
-  session starts. Keys go as scancodes, so Windows applies its own layout.
+- **Signing in.** The first Azure Virtual Desktop connection opens a Microsoft
+  sign-in window. Regi keeps the sign-in in your Keychain, so later
+  connections, including ones an MCP client opens, need no browser until
+  Microsoft makes you sign in again. The Windows password is asked for once
+  and kept in the Keychain, as for the other backends.
+- **Display and typing.** The desktop starts at the window's size and resizes
+  dynamically as you resize the Regi window (via RDP Display Control), with
+  remote pointer shapes rendered natively. Keys go as scancodes, so Windows
+  applies its own layout.
 - **Clipboard.** Unicode text, both ways.
-- **Not supported.** Audio, drives, printers, file copy, multiple monitors,
-  and resizing a running session.
+- **Not supported.** Audio, drives, printers, file copy, and multiple monitors.
 
 ## MCP server
 

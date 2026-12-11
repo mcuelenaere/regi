@@ -551,21 +551,12 @@ final class KVMVideoView: NSView {
         reportPreferredDesktopSize()
     }
 
-    override func viewDidChangeBackingProperties() {
-        super.viewDidChangeBackingProperties()
-        reportPreferredDesktopSize()
-    }
-
     private func reportPreferredDesktopSize() {
         guard let session, session.supportsDynamicDesktopResize else { return }
         let w = Int(bounds.width.rounded())
         let h = Int(bounds.height.rounded())
         guard w >= 200, h >= 200 else { return }
-        session.setPreferredDesktopSize(
-            width: w,
-            height: h,
-            backingScaleFactor: window?.backingScaleFactor ?? 1
-        )
+        session.setPreferredDesktopSize(width: w, height: h)
     }
 
     /// Whether video is actively flowing and free of overlay/no-signal cards,

@@ -22,13 +22,31 @@ final class EntraTokens: NSObject {
     /// Refresh tokens by Keychain account, so a failing Keychain still lasts the launch.
     private var cached: [String: String] = [:]
     private var signIn: ASWebAuthenticationSession?
+    private var inFlightTokenRequest: Task<Reply, Error>?
+
+    private nonisolated static let trustedAuthorityHosts: Set<String> = [
+        "login.microsoftonline.com",
+        "login.windows.net",
+        "login.microsoft.com",
+        "login.partner.microsoftonline.cn",
+        "login.microsoftonline.us",
+        "login.usgovcloudapi.net",
+    ]
 
     /// The access token, or nil after logging why there is none.
     func accessToken(for request: RDPAVDTokenRequest) async -> String? {
-        let key = "\(account) \(Self.trimmed(request.authority))"
+        let authority: String
+        do {
+            authority = try Self.validatedAuthority(request.authority)
+        } catch {
+            log.error("Entra authority rejected: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+
+        let key = "\(account) \(authority)"
         if let stored = cached[key] ?? RefreshTokens.load(key) {
             do {
-                return try await redeem(stored, for: request, key: key)
+                return try await redeem(stored, for: request, authority: authority, key: key)
             } catch is EntraError {
                 // Expired or revoked: sign in again.
                 log.error("Entra refused the stored refresh token; signing in again")
@@ -40,14 +58,14 @@ final class EntraTokens: NSObject {
             }
         }
         do {
-            return try await redeem(signInInBrowser(for: request), for: request, key: key)
+            return try await redeem(signInInBrowser(for: request, authority: authority), for: request, authority: authority, key: key)
         } catch {
             log.error("Entra sign-in: \(error.localizedDescription, privacy: .public)")
             return nil
         }
     }
 
-    private func redeem(_ refreshToken: String, for request: RDPAVDTokenRequest, key: String) async throws -> String? {
+    private func redeem(_ refreshToken: String, for request: RDPAVDTokenRequest, authority: String, key: String) async throws -> String? {
         var form = [
             ("client_id", request.clientID),
             ("grant_type", "refresh_token"),
@@ -56,7 +74,7 @@ final class EntraTokens: NSObject {
         ]
         if let claims = request.claims { form.append(("claims", claims)) }
         if let reqCnf = request.reqCnf { form += [("req_cnf", reqCnf), ("token_type", "pop")] }
-        let reply = try await Self.post(form, to: request.authority)
+        let reply = try await post(form, to: authority)
         let rotated = reply.refresh_token ?? refreshToken
         if rotated != cached[key] {
             cached[key] = rotated
@@ -65,19 +83,21 @@ final class EntraTokens: NSObject {
         return reply.access_token
     }
 
-    /// Closes the sign-in window, if one is open.
+    /// Closes the sign-in window and cancels any in-flight token HTTP request.
     func cancelSignIn() {
         signIn?.cancel()
         signIn = nil
+        inFlightTokenRequest?.cancel()
+        inFlightTokenRequest = nil
     }
 
     /// The refresh token from a browser sign-in.
-    private func signInInBrowser(for request: RDPAVDTokenRequest) async throws -> String {
+    private func signInInBrowser(for request: RDPAVDTokenRequest, authority: String) async throws -> String {
         let redirect = "ms-appx-web://Microsoft.AAD.BrokerPlugin/\(request.clientID)"
         let verifier = Self.randomURLSafe(32)
         let state = Self.randomURLSafe(16)
-        guard var authorize = URLComponents(string: Self.trimmed(request.authority) + "/oauth2/v2.0/authorize") else {
-            throw EntraError("bad authority \(request.authority)")
+        guard var authorize = URLComponents(string: authority + "/oauth2/v2.0/authorize") else {
+            throw EntraError("bad authority \(authority)")
         }
         authorize.queryItems = [
             URLQueryItem(name: "client_id", value: request.clientID),
@@ -89,7 +109,7 @@ final class EntraTokens: NSObject {
             URLQueryItem(name: "code_challenge_method", value: "S256"),
             URLQueryItem(name: "state", value: state),
         ]
-        guard let url = authorize.url else { throw EntraError("bad authority \(request.authority)") }
+        guard let url = authorize.url else { throw EntraError("bad authority \(authority)") }
 
         let callback: URL = try await withCheckedThrowingContinuation { continuation in
             var resumed = false
@@ -115,27 +135,28 @@ final class EntraTokens: NSObject {
         guard param("state") == state, let code = param("code") else {
             throw EntraError("the sign-in answer doesn't match the request")
         }
-        let reply = try await Self.post([
+        let reply = try await post([
             ("client_id", request.clientID),
             ("grant_type", "authorization_code"),
             ("code", code),
             ("redirect_uri", redirect),
             ("code_verifier", verifier),
             ("scope", request.scope),
-        ], to: request.authority)
+        ], to: authority)
         guard let refreshToken = reply.refresh_token else { throw EntraError("no refresh token after signing in") }
         return refreshToken
     }
 
-    private struct Reply: Decodable {
+    private struct Reply: Decodable, Sendable {
         let access_token: String?
         let refresh_token: String?
         let error: String?
         let error_description: String?
     }
 
-    private static func post(_ form: [(String, String)], to authority: String) async throws -> Reply {
-        guard let url = URL(string: trimmed(authority) + "/oauth2/v2.0/token") else {
+    private func post(_ form: [(String, String)], to authority: String) async throws -> Reply {
+        let validAuthority = try Self.validatedAuthority(authority)
+        guard let url = URL(string: validAuthority + "/oauth2/v2.0/token") else {
             throw EntraError("bad authority \(authority)")
         }
         var request = URLRequest(url: url, timeoutInterval: 30)
@@ -145,16 +166,51 @@ final class EntraTokens: NSObject {
         request.httpBody = Data(form
             .map { "\($0)=\($1.addingPercentEncoding(withAllowedCharacters: unreserved) ?? "")" }
             .joined(separator: "&").utf8)
-        let (data, _) = try await URLSession.shared.data(for: request)
-        let reply = try JSONDecoder().decode(Reply.self, from: data)
-        if let error = reply.error {
-            throw EntraError("\(error): \(reply.error_description ?? "")")
+
+        let httpRequest = request
+        let task = Task<Reply, Error> {
+            let (data, _) = try await URLSession.shared.data(for: httpRequest)
+            let reply = try JSONDecoder().decode(Reply.self, from: data)
+            if let error = reply.error {
+                throw EntraError("\(error): \(reply.error_description ?? "")")
+            }
+            return reply
         }
-        return reply
+        inFlightTokenRequest?.cancel()
+        inFlightTokenRequest = task
+        defer {
+            if inFlightTokenRequest == task {
+                inFlightTokenRequest = nil
+            }
+        }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 
-    private static func trimmed(_ authority: String) -> String {
-        authority.hasSuffix("/") ? String(authority.dropLast()) : authority
+    /// Defense-in-depth validation of the Entra authority URL so refresh tokens
+    /// and browser sign-in never leave Microsoft's Entra endpoints.
+    nonisolated static func validatedAuthority(_ authority: String) throws -> String {
+        var trimmed = authority.trimmingCharacters(in: .whitespacesAndNewlines)
+        while trimmed.hasSuffix("/") {
+            trimmed.removeLast()
+        }
+        guard let components = URLComponents(string: trimmed),
+              components.scheme?.lowercased() == "https",
+              let host = components.host?.lowercased(), !host.isEmpty,
+              components.user == nil,
+              components.password == nil,
+              components.query == nil,
+              components.fragment == nil
+        else {
+            throw EntraError("bad authority \(authority)")
+        }
+        guard trustedAuthorityHosts.contains(host) else {
+            throw EntraError("untrusted Entra authority host \(host)")
+        }
+        return trimmed
     }
 
     private static func randomURLSafe(_ count: Int) -> String {
@@ -201,6 +257,7 @@ private enum RefreshTokens {
         delete(account)
         let status = SecItemAdd(query(account).merging([
             kSecValueData as String: Data(token.utf8),
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
             kSecAttrSynchronizable as String: false,
         ]) { $1 } as CFDictionary, nil)
         if status != errSecSuccess {
