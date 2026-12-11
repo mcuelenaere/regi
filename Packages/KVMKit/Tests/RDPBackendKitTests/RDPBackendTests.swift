@@ -155,57 +155,46 @@ final class RDPBackendTests: XCTestCase {
         XCTAssertThrowsError(try EntraTokens.validatedAuthority("https://login.microsoftonline.com/common?foo=bar"))
     }
 
-    func testFrameConverterForcesOpaqueAlphaAndCropsTopLeftBGRA() throws {
+    @MainActor
+    func testVideoRendererPassesUnpaddedFrameThroughZeroCopyAndUpdatesSize() throws {
         var srcBuffer: CVPixelBuffer?
         let status = CVPixelBufferCreate(
             kCFAllocatorDefault,
-            6,
-            6,
+            16,
+            12,
             kCVPixelFormatType_32BGRA,
-            nil,
+            [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary,
             &srcBuffer
         )
         XCTAssertEqual(status, kCVReturnSuccess)
         let pb = try XCTUnwrap(srcBuffer)
 
-        CVPixelBufferLockBaseAddress(pb, [])
-        let base = try XCTUnwrap(CVPixelBufferGetBaseAddress(pb))
-        let stride = CVPixelBufferGetBytesPerRow(pb)
-        for row in 0 ..< 6 {
-            let ptr = base.advanced(by: row * stride).assumingMemoryBound(to: UInt32.self)
-            for col in 0 ..< 6 {
-                // Zero alpha in source; distinct color in top-left 4x3 vs padding.
-                ptr[col] = (row < 3 && col < 4) ? 0x0011_2233 : 0x00AA_BBCC
-            }
-        }
-        CVPixelBufferUnlockBaseAddress(pb, [])
+        let renderer = RDPVideoRenderer()
+        var reportedSizes: [CGSize] = []
+        renderer.onVideoSizeChanged = { reportedSizes.append($0) }
 
-        let presenter = VideoFramePresenter()
-        let mapper = RDPPointerMapper()
-        let converter = RDPFrameConverter()
-        final class FrameBox: @unchecked Sendable { var frame: LocalVideoFrame? }
-        let box = FrameBox()
-        presenter.onFrame = { box.frame = $0 }
+        let snapshot = RDPGraphicsFrameSnapshot(
+            frameID: 1,
+            surfaceID: 1,
+            codecID: 0,
+            codecName: "avc444v2",
+            pixelFormat: 0,
+            destinationRect: RDPFrameRect(left: 0, top: 0, right: 16, bottom: 12),
+            regionRects: [],
+            encodedVideoData: Data()
+        )
+        renderer.present(RDPDecodedFramePresentation(frame: snapshot, imageBuffer: pb))
 
-        converter.present(pixelBuffer: pb, frameWidth: 4, frameHeight: 3, to: presenter, pointerMapper: mapper)
+        XCTAssertEqual(reportedSizes, [CGSize(width: 16, height: 12)])
+        let latest = try XCTUnwrap(renderer.latestFrame())
+        XCTAssertTrue(latest === pb, "unpadded frames should be returned zero-copy without re-encoding")
 
-        let frame = try XCTUnwrap(box.frame)
-        XCTAssertEqual(frame.width, 4)
-        XCTAssertEqual(frame.height, 3)
-
-        CVPixelBufferLockBaseAddress(frame.pixelBuffer, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(frame.pixelBuffer, .readOnly) }
-        let outBase = try XCTUnwrap(CVPixelBufferGetBaseAddress(frame.pixelBuffer))
-        let outStride = CVPixelBufferGetBytesPerRow(frame.pixelBuffer)
-        for row in 0 ..< 3 {
-            let ptr = outBase.advanced(by: row * outStride).assumingMemoryBound(to: UInt32.self)
-            for col in 0 ..< 4 {
-                XCTAssertEqual(ptr[col], 0xFF11_2233)
-            }
-        }
+        renderer.detach()
+        XCTAssertNil(renderer.latestFrame())
     }
 
-    func testFrameConverterRendersPaddedNV12TopLeftRightSideUp() throws {
+    @MainActor
+    func testVideoRendererCropsPaddedNV12FrameLazilyForLatestFrame() throws {
         var srcBuffer: CVPixelBuffer?
         let status = CVPixelBufferCreate(
             kCFAllocatorDefault,
@@ -233,25 +222,34 @@ final class RDPBackendTests: XCTestCase {
         }
         CVPixelBufferUnlockBaseAddress(pb, [])
 
-        let presenter = VideoFramePresenter()
-        let mapper = RDPPointerMapper()
-        let converter = RDPFrameConverter()
-        final class FrameBox: @unchecked Sendable { var frame: LocalVideoFrame? }
-        let box = FrameBox()
-        presenter.onFrame = { box.frame = $0 }
+        let renderer = RDPVideoRenderer()
+        var reportedSizes: [CGSize] = []
+        renderer.onVideoSizeChanged = { reportedSizes.append($0) }
 
-        // Crop to top-left 10x8 (excluding bottom 8 rows of padding).
-        converter.present(pixelBuffer: pb, frameWidth: 10, frameHeight: 8, to: presenter, pointerMapper: mapper)
+        let snapshot = RDPGraphicsFrameSnapshot(
+            frameID: 1,
+            surfaceID: 1,
+            codecID: 0,
+            codecName: "avc420",
+            pixelFormat: 0,
+            destinationRect: RDPFrameRect(left: 0, top: 0, right: 10, bottom: 8),
+            regionRects: [],
+            encodedVideoData: Data()
+        )
+        renderer.present(RDPDecodedFramePresentation(frame: snapshot, imageBuffer: pb))
 
-        let frame = try XCTUnwrap(box.frame)
-        XCTAssertEqual(frame.width, 10)
-        XCTAssertEqual(frame.height, 8)
-        XCTAssertNotNil(CVPixelBufferGetIOSurface(frame.pixelBuffer))
+        XCTAssertEqual(reportedSizes, [CGSize(width: 10, height: 8)])
+        let cropped = try XCTUnwrap(renderer.latestFrame())
+        XCTAssertEqual(CVPixelBufferGetWidth(cropped), 10)
+        XCTAssertEqual(CVPixelBufferGetHeight(cropped), 8)
+        XCTAssertNotNil(CVPixelBufferGetIOSurface(cropped))
+        // Repeated reads on the same frame hit the cache.
+        XCTAssertTrue(renderer.latestFrame() === cropped)
 
-        CVPixelBufferLockBaseAddress(frame.pixelBuffer, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(frame.pixelBuffer, .readOnly) }
-        let outBase = try XCTUnwrap(CVPixelBufferGetBaseAddress(frame.pixelBuffer)).assumingMemoryBound(to: UInt8.self)
-        let outStride = CVPixelBufferGetBytesPerRow(frame.pixelBuffer)
+        CVPixelBufferLockBaseAddress(cropped, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(cropped, .readOnly) }
+        let outBase = try XCTUnwrap(CVPixelBufferGetBaseAddress(cropped)).assumingMemoryBound(to: UInt8.self)
+        let outStride = CVPixelBufferGetBytesPerRow(cropped)
 
         // Row 1 (top bright band): BGRA near (255, 255, 255, 255).
         let topOffset = 1 * outStride + 2 * 4

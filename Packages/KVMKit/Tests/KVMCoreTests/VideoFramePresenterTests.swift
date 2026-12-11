@@ -63,24 +63,4 @@ final class VideoFramePresenterTests: XCTestCase {
         let src = [UInt8](repeating: 0, count: 4 * 4 * 4)
         src.withUnsafeBytes { presenter.present(source: $0, width: 4, height: 4, sourceBytesPerRow: 4 * 4) }
     }
-
-    /// Direct fill closure writes into a pooled IOSurface buffer and skips
-    /// emission when returning false.
-    func testPresentDirectFillRespectsResult() {
-        let presenter = VideoFramePresenter()
-        final class Box: @unchecked Sendable { var frames: [LocalVideoFrame] = [] }
-        let box = Box()
-        presenter.onFrame = { box.frames.append($0) }
-
-        presenter.present(width: 4, height: 2) { _ in false }
-        XCTAssertTrue(box.frames.isEmpty)
-
-        presenter.present(width: 4, height: 2) { pb in
-            XCTAssertNotNil(CVPixelBufferGetIOSurface(pb))
-            XCTAssertEqual(CVPixelBufferGetWidth(pb), 4)
-            XCTAssertEqual(CVPixelBufferGetHeight(pb), 2)
-            return true
-        }
-        XCTAssertEqual(box.frames.count, 1)
-    }
 }

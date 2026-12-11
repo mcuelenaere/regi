@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
-import Accelerate
 import AppKit
 import CoreGraphics
-import CoreImage
 import CoreVideo
 import Foundation
 import KVMCore
@@ -18,14 +16,15 @@ private let log = Logger(subsystem: "app.regi.mac", category: "rdp")
 /// `RDPKit` and `RDPKitAVD`. Azure Virtual Desktop hosts sign in to the
 /// gateway with Microsoft Entra (`EntraTokens`) and to Windows with the
 /// password. Frames arrive decoded via `RDPFrameDecodeQueue` and are presented
-/// locally through `VideoFramePresenter`, as VNC's are.
+/// zero-copy through `RDPVideoRenderer` (`RDPKitAppKit`'s
+/// `AVSampleBufferDisplayLayer` + `CADisplayLink` presenter).
 /// Reached through `Session` for `DeviceKind.rdp`.
 @MainActor
 @Observable
 public final class RDPBackend: KVMBackend {
     public private(set) var state: KVMState = .idle
     public var videoRenderer: (any KVMVideoRenderer)? { renderer }
-    @ObservationIgnored private lazy var renderer = LocalVideoRenderer(source: presenter)
+    @ObservationIgnored private lazy var renderer = RDPVideoRenderer()
     public private(set) var hasReceivedFirstFrame = false
     public var capabilities: KVMCapabilities { KVMCapabilities(clipboardSync: true) }
     /// Text copy and paste through the host's clipboard.
@@ -37,7 +36,6 @@ public final class RDPBackend: KVMBackend {
 
     private static let maxStatsHistory = 60
 
-    private let presenter = VideoFramePresenter()
     @ObservationIgnored private let tokens = EntraTokens()
     @ObservationIgnored private var activeRun: ActiveRun?
     @ObservationIgnored private var inputSession: RDPInputSession?
@@ -180,19 +178,25 @@ public final class RDPBackend: KVMBackend {
         statsAnchor = (Date(), counters.snapshot())
 
         let cancellation = RDPConnectionCancellation()
-        let presenter = self.presenter
         let pointerMapper = self.pointerMapper
-        let converter = RDPFrameConverter()
         let pinErrorBox = LockedBox<RDPAVDError?>(nil)
+        renderer.setPacing(true)
 
         let decodeQueue = RDPFrameDecodeQueue(
             shouldCancel: { cancellation.isCancelled },
-            onDecoded: { presentation, _, _, timing in
-                converter.present(presentation, to: presenter, pointerMapper: pointerMapper)
+            onDecoded: { [weak self] presentation, _, _, timing in
+                let width = min(Int(presentation.frame.width), CVPixelBufferGetWidth(presentation.imageBuffer))
+                let height = min(Int(presentation.frame.height), CVPixelBufferGetHeight(presentation.imageBuffer))
+                if width > 0, height > 0 {
+                    pointerMapper.setFrameSize(width: width, height: height)
+                }
                 counters.recordFrame(
                     decodeTimeMs: timing.totalMilliseconds,
                     codecName: presentation.frame.codecName
                 )
+                DispatchQueue.main.async { [weak self] in
+                    self?.presentDecodedFrame(presentation, generation: generation)
+                }
             },
             onDecodeFailed: { _, message in
                 log.warning("RDP frame decode failed: \(message, privacy: .public)")
@@ -271,6 +275,11 @@ public final class RDPBackend: KVMBackend {
         }
     }
 
+    private func presentDecodedFrame(_ presentation: RDPDecodedFramePresentation, generation: Int) {
+        guard generation == self.generation else { return }
+        renderer.present(presentation)
+    }
+
     private func inputBecameReady(_ session: RDPInputSession, generation: Int) {
         guard generation == self.generation else { return }
         inputSession = session
@@ -327,6 +336,7 @@ public final class RDPBackend: KVMBackend {
         resizeDebounceTask = nil
         lastRequestedDesktopSize = nil
         stopStatsLoop()
+        renderer.setPacing(false)
         remoteCursor = nil
         heldKeys.removeAll()
         heldModifiers.removeAll()
@@ -428,6 +438,7 @@ public final class RDPBackend: KVMBackend {
         stopStatsLoop()
         latestStats = nil
         statsHistory = []
+        renderer.clear()
         remoteCursor = nil
         heldKeys.removeAll()
         heldModifiers.removeAll()
@@ -717,121 +728,6 @@ private final class RDPStatsCounters: @unchecked Sendable {
 
     func snapshot() -> Snapshot {
         lock.withLock { state }
-    }
-}
-
-// MARK: - Frame presentation (serial on RDPFrameDecodeQueue)
-
-/// Converts decoded `CVImageBuffer`s directly into `VideoFramePresenter`'s
-/// pooled IOSurface-backed 32-bit BGRA buffers, cropping to the top-left
-/// `frame.width`×`frame.height` region with no intermediate staging copy.
-/// Only accessed on `RDPFrameDecodeQueue`'s serial queue.
-final class RDPFrameConverter: @unchecked Sendable {
-    private lazy var ciContext = CIContext()
-    private let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
-
-    func present(
-        _ presentation: RDPDecodedFramePresentation,
-        to presenter: VideoFramePresenter,
-        pointerMapper: RDPPointerMapper
-    ) {
-        present(
-            pixelBuffer: presentation.imageBuffer,
-            frameWidth: Int(presentation.frame.width),
-            frameHeight: Int(presentation.frame.height),
-            to: presenter,
-            pointerMapper: pointerMapper
-        )
-    }
-
-    func present(
-        pixelBuffer: CVPixelBuffer,
-        frameWidth: Int,
-        frameHeight: Int,
-        to presenter: VideoFramePresenter,
-        pointerMapper: RDPPointerMapper
-    ) {
-        let bufferWidth = CVPixelBufferGetWidth(pixelBuffer)
-        let bufferHeight = CVPixelBufferGetHeight(pixelBuffer)
-        let width = min(frameWidth, bufferWidth)
-        let height = min(frameHeight, bufferHeight)
-        guard width > 0, height > 0 else { return }
-
-        pointerMapper.setFrameSize(width: width, height: height)
-
-        let isBGRA = CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA
-        presenter.present(width: width, height: height) { dstBuffer in
-            if isBGRA {
-                return Self.copyOpaqueBGRA(
-                    from: pixelBuffer,
-                    to: dstBuffer,
-                    width: width,
-                    height: height
-                )
-            }
-            // VideoToolbox direct H.264 surfaces can arrive as NV12 (420v/420f);
-            // crop the top-left frame rect and render on GPU straight into the
-            // destination IOSurface buffer in sRGB (NV12 has implicit alpha 1.0).
-            var ciImage = CIImage(cvImageBuffer: pixelBuffer)
-            let cropY = CGFloat(bufferHeight - height)
-            if cropY != 0 || bufferWidth != width {
-                ciImage = ciImage
-                    .cropped(to: CGRect(x: 0, y: cropY, width: CGFloat(width), height: CGFloat(height)))
-                    .transformed(by: CGAffineTransform(translationX: 0, y: -cropY))
-            }
-            ciContext.render(
-                ciImage,
-                to: dstBuffer,
-                bounds: CGRect(x: 0, y: 0, width: width, height: height),
-                colorSpace: sRGBColorSpace
-            )
-            return true
-        }
-    }
-
-    private static func copyOpaqueBGRA(
-        from src: CVPixelBuffer,
-        to dst: CVPixelBuffer,
-        width: Int,
-        height: Int
-    ) -> Bool {
-        CVPixelBufferLockBaseAddress(src, .readOnly)
-        defer { CVPixelBufferUnlockBaseAddress(src, .readOnly) }
-        CVPixelBufferLockBaseAddress(dst, [])
-        defer { CVPixelBufferUnlockBaseAddress(dst, []) }
-
-        guard let srcBase = CVPixelBufferGetBaseAddress(src),
-              let dstBase = CVPixelBufferGetBaseAddress(dst)
-        else { return false }
-
-        let srcBytesPerRow = CVPixelBufferGetBytesPerRow(src)
-        let dstBytesPerRow = CVPixelBufferGetBytesPerRow(dst)
-        let rowBytes = width * 4
-        guard srcBytesPerRow >= rowBytes, dstBytesPerRow >= rowBytes else { return false }
-
-        var srcView = vImage_Buffer(
-            data: srcBase,
-            height: vImagePixelCount(height),
-            width: vImagePixelCount(width),
-            rowBytes: srcBytesPerRow
-        )
-        var dstView = vImage_Buffer(
-            data: dstBase,
-            height: vImagePixelCount(height),
-            width: vImagePixelCount(width),
-            rowBytes: dstBytesPerRow
-        )
-        // Overwrite byte 3 (alpha in little-endian 32BGRA: [B, G, R, A]) with 0xFF
-        // so transparent XRGB pixels from RDP codecs never render see-through on CALayer.
-        // In vImage's ARGB8888 channel mask, 0x8/0x4/0x2/0x1 map to bytes 0/1/2/3.
-        let err = vImageOverwriteChannelsWithScalar_ARGB8888(
-            0xFF,
-            &srcView,
-            &dstView,
-            0x1,
-            vImage_Flags(kvImageNoFlags)
-        )
-        return err == kvImageNoError
     }
 }
 

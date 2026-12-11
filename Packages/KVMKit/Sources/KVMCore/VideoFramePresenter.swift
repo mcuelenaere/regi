@@ -41,11 +41,11 @@ public final class VideoFramePresenter: @unchecked Sendable {
         height: Int,
         sourceBytesPerRow: Int
     ) {
-        guard let srcBase = source.baseAddress else { return }
-        present(width: width, height: height) { pb in
-            CVPixelBufferLockBaseAddress(pb, [])
-            defer { CVPixelBufferUnlockBaseAddress(pb, []) }
-            guard let base = CVPixelBufferGetBaseAddress(pb) else { return false }
+        guard let cb = onFrame, width > 0, height > 0,
+              let srcBase = source.baseAddress,
+              let pb = pixelBuffer(width: width, height: height) else { return }
+        CVPixelBufferLockBaseAddress(pb, [])
+        if let base = CVPixelBufferGetBaseAddress(pb) {
             let dstStride = CVPixelBufferGetBytesPerRow(pb)
             let copyBytes = min(dstStride, sourceBytesPerRow)
             for row in 0..<height {
@@ -53,22 +53,8 @@ public final class VideoFramePresenter: @unchecked Sendable {
                        srcBase.advanced(by: row * sourceBytesPerRow),
                        copyBytes)
             }
-            return true
         }
-    }
-
-    /// Acquire a pooled IOSurface-backed 32-bit BGRA `CVPixelBuffer`, let
-    /// `fill` populate it directly (for example via Core Image on GPU or a
-    /// single-pass pixel transform), and hand it to the view when `fill`
-    /// returns `true`. Avoids an intermediate staging buffer and extra copy.
-    public func present(
-        width: Int,
-        height: Int,
-        fill: (CVPixelBuffer) -> Bool
-    ) {
-        guard let cb = onFrame, width > 0, height > 0,
-              let pb = pixelBuffer(width: width, height: height) else { return }
-        guard fill(pb) else { return }
+        CVPixelBufferUnlockBaseAddress(pb, [])
         cb(LocalVideoFrame(pixelBuffer: pb, width: width, height: height))
     }
 
@@ -82,7 +68,6 @@ public final class VideoFramePresenter: @unchecked Sendable {
                 kCVPixelBufferWidthKey: width,
                 kCVPixelBufferHeightKey: height,
                 kCVPixelBufferIOSurfacePropertiesKey: [:],
-                kCVPixelBufferMetalCompatibilityKey: true,
             ]
             var newPool: CVPixelBufferPool?
             guard CVPixelBufferPoolCreate(kCFAllocatorDefault, nil, pbAttrs as CFDictionary, &newPool) == kCVReturnSuccess else {
