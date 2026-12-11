@@ -15,7 +15,7 @@ let package = Package(
         // the macOS-slice headers fixed (stasel/WebRTC#145), which got us
         // off the fork; M152 is current. Only the WebRTC-backed targets
         // pull it in.
-        .package(url: "https://github.com/stasel/WebRTC.git", exact: "158.0.0"),
+        .package(url: "https://github.com/stasel/WebRTC.git", exact: "159.0.0"),
         // Terminal emulator for OS Services host shells: headless in
         // JetKVMKit (what scripts read), its view in the App's panel.
         // Its SwiftTermBuildInfoPlugin (1.19 and up) needs trusting: once
