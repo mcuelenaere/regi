@@ -29,16 +29,27 @@ public final class RDPBackend: KVMBackend {
     public var capabilities: KVMCapabilities { KVMCapabilities(clipboardSync: true) }
     /// Text copy and paste through the host's clipboard.
     public let textClipboard = TextClipboard()
-    // ponytail: no stats yet; the panel shows dashes.
-    public var latestStats: ConnectionStats? { nil }
-    public var statsHistory: [ConnectionStats] { [] }
+    public private(set) var latestStats: ConnectionStats?
+    public private(set) var statsHistory: [ConnectionStats] = []
+    public private(set) var remoteCursor: RemoteCursor?
+    public var supportsDynamicDesktopResize: Bool { true }
+
+    private static let maxStatsHistory = 60
 
     private let presenter = VideoFramePresenter()
     @ObservationIgnored private let tokens = EntraTokens()
     @ObservationIgnored private var activeRun: ActiveRun?
     @ObservationIgnored private var inputSession: RDPInputSession?
+    @ObservationIgnored private var displayControlSession: RDPDisplayControlSession?
     @ObservationIgnored private var clipboardSession: RDPClipboardSession?
     @ObservationIgnored private let pointerMapper = RDPPointerMapper()
+    @ObservationIgnored private var preferredDesktopSize: (width: UInt32, height: UInt32)?
+    @ObservationIgnored private var lastRequestedDesktopSize: (width: UInt32, height: UInt32)?
+    @ObservationIgnored private var resizeDebounceTask: Task<Void, Never>?
+    @ObservationIgnored private var statsCounters: RDPStatsCounters?
+    @ObservationIgnored private var statsAnchor: (time: Date, snapshot: RDPStatsCounters.Snapshot)?
+    @ObservationIgnored private var statsTask: Task<Void, Never>?
+    @ObservationIgnored private var currentConnectionType: ConnectionType = .host
     /// Bumped by every connect, reconnect, and disconnect, so callbacks from an older run are dropped.
     @ObservationIgnored private var generation = 0
     /// Keys and modifiers held down, to drop OS auto-repeat and release them on focus loss.
@@ -119,7 +130,8 @@ public final class RDPBackend: KVMBackend {
 
         let username = endpoint.username ?? ""
         tokens.account = username
-        let size = Self.desktopSize()
+        let size = initialDesktopSize()
+        lastRequestedDesktopSize = (UInt32(size.width), UInt32(size.height))
         let cookie = autoReconnectCookie
 
         let prepared: RDPAVDPreparedConnection
@@ -161,6 +173,11 @@ public final class RDPBackend: KVMBackend {
 
         log.info("RDP prepared: host=\(prepared.configuration.host, privacy: .public):\(prepared.configuration.port, privacy: .public) avd=\(prepared.isAVDBrokered, privacy: .public) pin=\(prepared.expectedCertificateSHA256 != nil, privacy: .public) cookie=\(prepared.configuration.redirectionPasswordCookie != nil, privacy: .public)")
 
+        currentConnectionType = prepared.isAVDBrokered ? .relay : .host
+        let counters = RDPStatsCounters()
+        statsCounters = counters
+        statsAnchor = (Date(), counters.snapshot())
+
         let cancellation = RDPConnectionCancellation()
         let presenter = self.presenter
         let pointerMapper = self.pointerMapper
@@ -169,8 +186,12 @@ public final class RDPBackend: KVMBackend {
 
         let decodeQueue = RDPFrameDecodeQueue(
             shouldCancel: { cancellation.isCancelled },
-            onDecoded: { presentation, _, _, _ in
+            onDecoded: { presentation, _, _, timing in
                 converter.present(presentation, to: presenter, pointerMapper: pointerMapper)
+                counters.recordFrame(
+                    decodeTimeMs: timing.totalMilliseconds,
+                    codecName: presentation.frame.codecName
+                )
             },
             onDecodeFailed: { _, message in
                 log.warning("RDP frame decode failed: \(message, privacy: .public)")
@@ -191,6 +212,17 @@ public final class RDPBackend: KVMBackend {
                 self?.inputBecameReady(session, generation: generation)
             }
         }
+        let onDisplayControlReady: RDPDisplayControlSessionHandler = { [weak self] session in
+            Task { @MainActor [weak self] in
+                self?.displayControlBecameReady(session, generation: generation)
+            }
+        }
+        let onRemotePointer: RDPRemotePointerHandler = { [weak self] update in
+            guard let cursor = Self.remoteCursor(for: update) else { return }
+            Task { @MainActor [weak self] in
+                self?.pointerUpdated(cursor, generation: generation)
+            }
+        }
         let onClipboardReady: @Sendable (RDPClipboardSession) -> Void = { [weak self] session in
             Task { @MainActor [weak self] in
                 self?.clipboardBecameReady(session, generation: generation)
@@ -201,6 +233,9 @@ public final class RDPBackend: KVMBackend {
             Task { @MainActor [weak self] in
                 self?.remoteCopied(normalized, generation: generation)
             }
+        }
+        let onWireReceive: RDPWireReceiveHandler = { sample in
+            counters.recordWireReceive(byteCount: sample.byteCount)
         }
         let onSessionEnded: @Sendable (RDPConnectionReport, RDPAVDError?) -> Void = { [weak self] report, pinError in
             Task { @MainActor [weak self] in
@@ -217,10 +252,13 @@ public final class RDPBackend: KVMBackend {
                         shouldContinue: { !cancellation.isCancelled }
                     ).requirePresented()
                 },
+                onRemotePointer: onRemotePointer,
                 onInputReady: onInputReady,
+                onDisplayControlReady: onDisplayControlReady,
                 onClipboardReady: onClipboardReady,
                 onClipboardText: onClipboardText,
                 onCertificate: certHandler,
+                onWireReceive: onWireReceive,
                 cancellation: cancellation
             )
             decodeQueue.cancel()
@@ -237,6 +275,24 @@ public final class RDPBackend: KVMBackend {
         reconnectAttempt = 0
         state = .connected
         textClipboard.isAvailable = clipboardSession != nil
+        startStatsLoop()
+    }
+
+    private func displayControlBecameReady(_ session: RDPDisplayControlSession, generation: Int) {
+        guard generation == self.generation else { return }
+        displayControlSession = session
+        if let preferred = preferredDesktopSize,
+           lastRequestedDesktopSize.map({ $0 != preferred }) ?? true
+        {
+            sendDesktopResize(preferred)
+        }
+    }
+
+    private func pointerUpdated(_ cursor: RemoteCursor, generation: Int) {
+        guard generation == self.generation else { return }
+        if remoteCursor != cursor {
+            remoteCursor = cursor
+        }
     }
 
     private func clipboardBecameReady(_ session: RDPClipboardSession, generation: Int) {
@@ -262,7 +318,13 @@ public final class RDPBackend: KVMBackend {
         }
         activeRun = nil
         inputSession = nil
+        displayControlSession = nil
         clipboardSession = nil
+        resizeDebounceTask?.cancel()
+        resizeDebounceTask = nil
+        lastRequestedDesktopSize = nil
+        stopStatsLoop()
+        remoteCursor = nil
         heldKeys.removeAll()
         heldModifiers.removeAll()
         pointerMapper.reset()
@@ -357,10 +419,18 @@ public final class RDPBackend: KVMBackend {
     private func teardown() async {
         generation += 1
         tokens.cancelSignIn()
+        resizeDebounceTask?.cancel()
+        resizeDebounceTask = nil
+        lastRequestedDesktopSize = nil
+        stopStatsLoop()
+        latestStats = nil
+        statsHistory = []
+        remoteCursor = nil
         heldKeys.removeAll()
         heldModifiers.removeAll()
         pointerMapper.reset()
         inputSession = nil
+        displayControlSession = nil
         clipboardSession = nil
         textClipboard.isAvailable = false
         remoteClipboardText = nil
@@ -373,12 +443,138 @@ public final class RDPBackend: KVMBackend {
         }.value
     }
 
-    /// Set before connecting, because resizing afterwards forced a reconnect
-    /// on AVD: the main screen's size in points, so a full-screen window shows
-    /// the desktop 1:1.
-    private static func desktopSize() -> (width: UInt16, height: UInt16) {
-        let screen = NSScreen.main?.frame.size ?? CGSize(width: 1920, height: 1080)
-        return (UInt16(clamping: Int(screen.width) / 4 * 4), UInt16(clamping: Int(screen.height)))
+    public func setPreferredDesktopSize(width: Int, height: Int, backingScaleFactor _: CGFloat) {
+        guard width >= 200, height >= 200 else { return }
+        let clamped = Self.clampedDesktopSize(width: width, height: height)
+        preferredDesktopSize = clamped
+        guard displayControlSession != nil,
+              lastRequestedDesktopSize.map({ $0 != clamped }) ?? true
+        else { return }
+
+        resizeDebounceTask?.cancel()
+        resizeDebounceTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard let self, !Task.isCancelled else { return }
+            self.sendDesktopResize(clamped)
+        }
+    }
+
+    private func sendDesktopResize(_ size: (width: UInt32, height: UInt32)) {
+        guard let session = displayControlSession, !session.isEnded else { return }
+        guard lastRequestedDesktopSize.map({ $0 != size }) ?? true else { return }
+        lastRequestedDesktopSize = size
+        session.sendSingleMonitorLayout(width: size.width, height: size.height)
+    }
+
+    /// Initial desktop size for `connect`: the window's reported bounds when
+    /// known, otherwise a reasonable 1280×800 default until Display Control
+    /// resizes to match the live window.
+    private func initialDesktopSize() -> (width: UInt16, height: UInt16) {
+        if let preferred = preferredDesktopSize {
+            return (UInt16(clamping: preferred.width), UInt16(clamping: preferred.height))
+        }
+        return (1280, 800)
+    }
+
+    /// Clamps dimensions to `[MS-RDPEDISP] 2.2.2.2.1` limits (200...8192, even width).
+    nonisolated static func clampedDesktopSize(width: Int, height: Int) -> (width: UInt32, height: UInt32) {
+        let clampedW = min(max(width, 200), 8192) & ~1
+        let clampedH = min(max(height, 200), 8192)
+        return (UInt32(clampedW), UInt32(clampedH))
+    }
+
+    nonisolated static func remoteCursor(for update: RDPRemotePointerUpdate) -> RemoteCursor? {
+        switch update {
+        case .hidden:
+            return .hidden
+        case .systemDefault:
+            return .systemDefault
+        case .image(let image), .cachedImage(let image):
+            guard let bitmap = RDPRemotePointerBitmap(image) else { return nil }
+            return .rgba(
+                width: bitmap.width,
+                height: bitmap.height,
+                bytesPerRow: bitmap.bytesPerRow,
+                pixels: bitmap.pixels,
+                hotSpotX: Int(bitmap.hotSpot.x),
+                hotSpotY: Int(bitmap.hotSpot.y)
+            )
+        case .position, .unresolvedCachedImage:
+            return nil
+        }
+    }
+
+    // MARK: - Stats
+
+    private func startStatsLoop() {
+        statsTask?.cancel()
+        statsTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                guard let self, !Task.isCancelled else { break }
+                self.sampleStats()
+            }
+        }
+    }
+
+    private func stopStatsLoop() {
+        statsTask?.cancel()
+        statsTask = nil
+        statsCounters = nil
+        statsAnchor = nil
+    }
+
+    private func sampleStats() {
+        guard case .connected = state, let counters = statsCounters else { return }
+        let now = Date()
+        let snap = counters.snapshot()
+        guard let anchor = statsAnchor else {
+            statsAnchor = (now, snap)
+            return
+        }
+        let dt = now.timeIntervalSince(anchor.time)
+        guard dt > 0 else { return }
+
+        let deltaFrames = snap.framesPresented - anchor.snapshot.framesPresented
+        let deltaDecodeMs = snap.decodeTimeMs - anchor.snapshot.decodeTimeMs
+        let fps = Double(deltaFrames) / dt
+        let decodePerFrameMs = deltaFrames > 0 ? deltaDecodeMs / Double(deltaFrames) : nil
+        let frameIntervalMs = deltaFrames > 0 ? (dt / Double(deltaFrames)) * 1000 : nil
+        let codec = snap.lastCodecName.map(Self.codecDisplayName) ?? latestStats?.codec
+
+        let sample = ConnectionStats(
+            timestamp: now,
+            roundTripTimeMs: nil,
+            jitterMs: nil,
+            packetsReceived: snap.packetsReceived,
+            packetsLost: 0,
+            connectionType: currentConnectionType,
+            framesPerSecond: fps,
+            codec: codec,
+            freezeCount: 0,
+            totalFreezesDurationSec: 0,
+            decodeTimePerFrameMs: decodePerFrameMs,
+            playbackDelayMs: nil,
+            endToEndLatencyMs: frameIntervalMs,
+            traffic: [.other: ByteCounts(received: snap.bytesReceived, sent: 0)]
+        )
+        latestStats = sample
+        statsHistory.append(sample)
+        let overshoot = statsHistory.count - Self.maxStatsHistory
+        if overshoot > 0 { statsHistory.removeFirst(overshoot) }
+        statsAnchor = (now, snap)
+    }
+
+    nonisolated static func codecDisplayName(_ raw: String) -> String {
+        switch raw.lowercased() {
+        case "avc444v2": return "H.264 (AVC444v2)"
+        case "avc444": return "H.264 (AVC444)"
+        case "avc420": return "H.264 (AVC420)"
+        case "remotefx", "rfx": return "RemoteFX"
+        case "clearcodec": return "ClearCodec"
+        case "uncompressed": return "Uncompressed"
+        default: return raw
+        }
     }
 
     // MARK: - Input and video gate
@@ -483,6 +679,42 @@ private final class LockedBox<Value>: @unchecked Sendable {
     var value: Value {
         get { lock.withLock { storage } }
         set { lock.withLock { storage = newValue } }
+    }
+}
+
+/// Thread-safe accumulator written on the NIO event loop (`onWireReceive`) and
+/// the decode queue (`onDecoded`), sampled at 1 Hz on the main actor.
+private final class RDPStatsCounters: @unchecked Sendable {
+    struct Snapshot {
+        var bytesReceived: Int64 = 0
+        var packetsReceived: Int64 = 0
+        var framesPresented: Int64 = 0
+        var decodeTimeMs: Double = 0
+        var lastCodecName: String?
+    }
+
+    private let lock = NSLock()
+    private var state = Snapshot()
+
+    func recordWireReceive(byteCount: Int) {
+        lock.withLock {
+            state.bytesReceived += Int64(max(0, byteCount))
+            state.packetsReceived += 1
+        }
+    }
+
+    func recordFrame(decodeTimeMs: Double, codecName: String) {
+        lock.withLock {
+            state.framesPresented += 1
+            state.decodeTimeMs += max(0, decodeTimeMs)
+            if !codecName.isEmpty {
+                state.lastCodecName = codecName
+            }
+        }
+    }
+
+    func snapshot() -> Snapshot {
+        lock.withLock { state }
     }
 }
 

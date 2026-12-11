@@ -89,4 +89,52 @@ final class RDPBackendTests: XCTestCase {
         XCTAssertNil(RDPBackend.terminalState(for: .connectionLost, reason: "reset"))
         XCTAssertNil(RDPBackend.terminalState(for: .timedOut, reason: "timeout"))
     }
+
+    func testClampedDesktopSizeEnforcesEvenWidthAndBounds() {
+        let odd = RDPBackend.clampedDesktopSize(width: 1441, height: 901)
+        XCTAssertEqual(odd.width, 1440)
+        XCTAssertEqual(odd.height, 901)
+
+        let small = RDPBackend.clampedDesktopSize(width: 50, height: 100)
+        XCTAssertEqual(small.width, 200)
+        XCTAssertEqual(small.height, 200)
+
+        let huge = RDPBackend.clampedDesktopSize(width: 12000, height: 10000)
+        XCTAssertEqual(huge.width, 8192)
+        XCTAssertEqual(huge.height, 8192)
+    }
+
+    func testRemoteCursorConversionAndCodecDisplayNames() {
+        XCTAssertEqual(RDPBackend.remoteCursor(for: .hidden), .hidden)
+        XCTAssertEqual(RDPBackend.remoteCursor(for: .systemDefault), .systemDefault)
+        XCTAssertNil(RDPBackend.remoteCursor(for: .position(RDPRemotePoint(x: 10, y: 20))))
+
+        // 2x2 32-bpp premultiplied alpha pointer without AND mask.
+        let xor = Data([
+            0x00, 0x00, 0xFF, 0xFF, 0x00, 0xFF, 0x00, 0xFF,
+            0xFF, 0x00, 0x00, 0xFF, 0x00, 0x00, 0x00, 0x00,
+        ])
+        let img = RDPRemotePointerImage(
+            cacheIndex: 0,
+            hotSpot: RDPRemotePoint(x: 1, y: 1),
+            width: 2,
+            height: 2,
+            xorBitsPerPixel: 32,
+            xorMaskData: xor,
+            andMaskData: Data()
+        )
+        guard case let .rgba(width, height, bytesPerRow, pixels, hotSpotX, hotSpotY) = RDPBackend.remoteCursor(for: .image(img)) else {
+            return XCTFail("expected .rgba cursor")
+        }
+        XCTAssertEqual(width, 2)
+        XCTAssertEqual(height, 2)
+        XCTAssertEqual(bytesPerRow, 8)
+        XCTAssertEqual(pixels.count, 16)
+        XCTAssertEqual(hotSpotX, 1)
+        XCTAssertEqual(hotSpotY, 1)
+
+        XCTAssertEqual(RDPBackend.codecDisplayName("avc444v2"), "H.264 (AVC444v2)")
+        XCTAssertEqual(RDPBackend.codecDisplayName("avc420"), "H.264 (AVC420)")
+        XCTAssertEqual(RDPBackend.codecDisplayName("remotefx"), "RemoteFX")
+    }
 }
