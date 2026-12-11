@@ -207,6 +207,7 @@ public final class RDPBackend: KVMBackend {
         }
 
         let configuration = prepared.configuration
+        let onServerRedirection = prepared.onServerRedirection
         let onInputReady: @Sendable (RDPInputSession) -> Void = { [weak self] session in
             Task { @MainActor [weak self] in
                 self?.inputBecameReady(session, generation: generation)
@@ -258,6 +259,7 @@ public final class RDPBackend: KVMBackend {
                 onClipboardReady: onClipboardReady,
                 onClipboardText: onClipboardText,
                 onCertificate: certHandler,
+                onServerRedirection: onServerRedirection,
                 onWireReceive: onWireReceive,
                 cancellation: cancellation
             )
