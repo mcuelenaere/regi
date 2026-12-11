@@ -150,6 +150,8 @@ public final class RDPBackend: KVMBackend {
 
         guard generation == self.generation else { return }
 
+        log.info("RDP prepared: host=\(prepared.configuration.host, privacy: .public):\(prepared.configuration.port, privacy: .public) avd=\(prepared.isAVDBrokered, privacy: .public) pin=\(prepared.expectedCertificateSHA256 != nil, privacy: .public) cookie=\(prepared.configuration.redirectionPasswordCookie != nil, privacy: .public)")
+
         let cancellation = RDPConnectionCancellation()
         let presenter = self.presenter
         let pointerMapper = self.pointerMapper
@@ -175,7 +177,28 @@ public final class RDPBackend: KVMBackend {
         }
 
         let configuration = prepared.configuration
-        Thread.detachNewThread { [weak self] in
+        let onInputReady: @Sendable (RDPInputSession) -> Void = { [weak self] session in
+            Task { @MainActor [weak self] in
+                self?.inputBecameReady(session, generation: generation)
+            }
+        }
+        let onClipboardReady: @Sendable (RDPClipboardSession) -> Void = { [weak self] session in
+            Task { @MainActor [weak self] in
+                self?.clipboardBecameReady(session, generation: generation)
+            }
+        }
+        let onClipboardText: RDPClipboardTextHandler = { [weak self] text, _ in
+            let normalized = RDPClipboardText.fromWindows(text)
+            Task { @MainActor [weak self] in
+                self?.remoteCopied(normalized, generation: generation)
+            }
+        }
+        let onSessionEnded: @Sendable (RDPConnectionReport, RDPAVDError?) -> Void = { [weak self] report, pinError in
+            Task { @MainActor [weak self] in
+                self?.sessionEnded(report: report, pinError: pinError, generation: generation)
+            }
+        }
+        Thread.detachNewThread {
             let report = RDPSessionClient().run(
                 configuration: configuration,
                 onGraphicsFrame: { frame in
@@ -185,31 +208,16 @@ public final class RDPBackend: KVMBackend {
                         shouldContinue: { !cancellation.isCancelled }
                     ).requirePresented()
                 },
-                onInputReady: { session in
-                    Task { @MainActor [weak self] in
-                        self?.inputBecameReady(session, generation: generation)
-                    }
-                },
-                onClipboardReady: { session in
-                    Task { @MainActor [weak self] in
-                        self?.clipboardBecameReady(session, generation: generation)
-                    }
-                },
-                onClipboardText: { text, _ in
-                    let normalized = RDPClipboardText.fromWindows(text)
-                    Task { @MainActor [weak self] in
-                        self?.remoteCopied(normalized, generation: generation)
-                    }
-                },
+                onInputReady: onInputReady,
+                onClipboardReady: onClipboardReady,
+                onClipboardText: onClipboardText,
                 onCertificate: certHandler,
                 cancellation: cancellation
             )
             decodeQueue.cancel()
             finished.signal()
             let pinError = pinErrorBox.value
-            Task { @MainActor [weak self] in
-                self?.sessionEnded(report: report, pinError: pinError, generation: generation)
-            }
+            onSessionEnded(report, pinError)
         }
     }
 
@@ -219,13 +227,13 @@ public final class RDPBackend: KVMBackend {
         hasBeenConnectedThisSession = true
         reconnectAttempt = 0
         state = .connected
-        textClipboard.isAvailable = clipboardSession != nil || state == .connected
+        textClipboard.isAvailable = clipboardSession != nil
     }
 
     private func clipboardBecameReady(_ session: RDPClipboardSession, generation: Int) {
         guard generation == self.generation else { return }
         clipboardSession = session
-        textClipboard.isAvailable = true
+        textClipboard.isAvailable = (state == .connected)
         let awaitingRemote = session.startFetchingRemoteCopies()
         if !awaitingRemote, let local = localClipboardText, !local.isEmpty {
             session.publishLocalUnicodeText(RDPClipboardText.toWindows(local))
@@ -258,6 +266,7 @@ public final class RDPBackend: KVMBackend {
             return
         }
         let reason = report.error ?? "Disconnected"
+        log.info("RDP session ended: stage=\(report.stage, privacy: .public) failure=\(String(describing: report.failure), privacy: .public) credSSP=\(String(describing: report.credSSPVersion), privacy: .public) protocols=\((report.selectedProtocols ?? []).joined(separator: ","), privacy: .public) target=\(report.targetHost, privacy: .public):\(report.targetPort, privacy: .public) error=\(reason, privacy: .public)")
         if hasBeenConnectedThisSession {
             log.info("RDP session ended after connecting (\(reason, privacy: .public)); scheduling reconnect")
             scheduleReconnect()
