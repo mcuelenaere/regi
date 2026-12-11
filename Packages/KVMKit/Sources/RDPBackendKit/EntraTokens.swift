@@ -22,6 +22,7 @@ final class EntraTokens: NSObject {
     /// Refresh tokens by Keychain account, so a failing Keychain still lasts the launch.
     private var cached: [String: String] = [:]
     private var signIn: ASWebAuthenticationSession?
+    private var finishSignIn: ((Result<URL, Error>) -> Void)?
     private var inFlightTokenRequest: Task<Reply, Error>?
 
     private nonisolated static let trustedAuthorityHosts: Set<String> = [
@@ -33,20 +34,58 @@ final class EntraTokens: NSObject {
         "login.usgovcloudapi.net",
     ]
 
+    /// Microsoft Azure Virtual Desktop gateway and resource domain suffixes.
+    private nonisolated static let trustedAVDDomains: [String] = [
+        "wvd.microsoft.com",
+        "wvd.azure.us",
+        "wvd.azure.cn",
+        "wvd.microsoft.scloud",
+        "wvd.eaglex.ic.gov",
+    ]
+
+    /// Known Microsoft AVD first-party OAuth client IDs (WVD / Windows App).
+    private nonisolated static let trustedClientIDs: Set<String> = [
+        RDPAVDBrokerClient.defaultClientID.lowercased(),
+        "a4a365df-50f1-4397-bc59-1a1564b8bb9c",
+    ]
+
+    /// Known Microsoft AVD resource application IDs (AVD ARM / RDWeb).
+    private nonisolated static let trustedResourceAppIDs: Set<String> = [
+        "9cdead84-a844-4324-93f2-b2e6bb768d07",
+    ]
+
+    private nonisolated static let oidcScopes: Set<String> = [
+        "offline_access",
+        "openid",
+        "profile",
+        "email",
+    ]
+
     /// The access token, or nil after logging why there is none.
     func accessToken(for request: RDPAVDTokenRequest) async -> String? {
         let authority: String
+        let clientID: String
+        let scope: String
         do {
             authority = try Self.validatedAuthority(request.authority)
+            clientID = try Self.validatedClientID(request.clientID)
+            scope = try Self.validatedScope(request.scope)
         } catch {
-            log.error("Entra authority rejected: \(error.localizedDescription, privacy: .public)")
+            log.error("Entra token request rejected: \(error.localizedDescription, privacy: .public)")
             return nil
         }
 
-        let key = "\(account) \(authority)"
+        let validatedRequest = RDPAVDTokenRequest(
+            authority: authority,
+            clientID: clientID,
+            scope: scope,
+            claims: request.claims,
+            reqCnf: request.reqCnf
+        )
+        let key = Self.cacheKey(account: account, authority: authority, clientID: clientID, scope: scope)
         if let stored = cached[key] ?? RefreshTokens.load(key) {
             do {
-                return try await redeem(stored, for: request, authority: authority, key: key)
+                return try await redeem(stored, for: validatedRequest, authority: authority, key: key)
             } catch is EntraError {
                 // Expired or revoked: sign in again.
                 log.error("Entra refused the stored refresh token; signing in again")
@@ -58,7 +97,7 @@ final class EntraTokens: NSObject {
             }
         }
         do {
-            return try await redeem(signInInBrowser(for: request, authority: authority), for: request, authority: authority, key: key)
+            return try await redeem(signInInBrowser(for: validatedRequest, authority: authority), for: validatedRequest, authority: authority, key: key)
         } catch {
             log.error("Entra sign-in: \(error.localizedDescription, privacy: .public)")
             return nil
@@ -83,10 +122,20 @@ final class EntraTokens: NSObject {
         return reply.access_token
     }
 
-    /// Closes the sign-in window and cancels any in-flight token HTTP request.
+    private func completeSignIn(_ result: Result<URL, Error>) {
+        guard let pendingFinish = finishSignIn else { return }
+        finishSignIn = nil
+        signIn = nil
+        pendingFinish(result)
+    }
+
+    /// Closes the sign-in window, resumes any awaiting browser sign-in
+    /// continuation immediately (programmatic `ASWebAuthenticationSession.cancel()`
+    /// does not reliably invoke its completion handler on macOS), and cancels
+    /// any in-flight token HTTP request.
     func cancelSignIn() {
         signIn?.cancel()
-        signIn = nil
+        completeSignIn(.failure(CancellationError()))
         inFlightTokenRequest?.cancel()
         inFlightTokenRequest = nil
     }
@@ -112,20 +161,20 @@ final class EntraTokens: NSObject {
         guard let url = authorize.url else { throw EntraError("bad authority \(authority)") }
 
         let callback: URL = try await withCheckedThrowingContinuation { continuation in
-            var resumed = false
-            let finish = { (result: Result<URL, Error>) in
-                guard !resumed else { return }
-                resumed = true
-                continuation.resume(with: result)
-            }
-            let session = ASWebAuthenticationSession(url: url, callbackURLScheme: "ms-appx-web") { url, error in
-                finish(url.map { .success($0) } ?? .failure(error ?? EntraError("sign-in ended without an answer")))
+            finishSignIn = { continuation.resume(with: $0) }
+            let session = ASWebAuthenticationSession(url: url, callbackURLScheme: "ms-appx-web") { [weak self] url, error in
+                let result: Result<URL, Error> = url.map { .success($0) }
+                    ?? .failure(error ?? EntraError("sign-in ended without an answer"))
+                Task { @MainActor [weak self] in
+                    self?.completeSignIn(result)
+                }
             }
             session.presentationContextProvider = self
             signIn = session
-            if !session.start() { finish(.failure(EntraError("couldn't open the sign-in window"))) }
+            if !session.start() {
+                completeSignIn(.failure(EntraError("couldn't open the sign-in window")))
+            }
         }
-        signIn = nil
 
         let query = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems ?? []
         let param = { (name: String) in query.first { $0.name == name }?.value }
@@ -211,6 +260,99 @@ final class EntraTokens: NSObject {
             throw EntraError("untrusted Entra authority host \(host)")
         }
         return trimmed
+    }
+
+    /// Ensures AVD brokering only talks to Microsoft Azure Virtual Desktop
+    /// gateway hosts, so a crafted `.rdp` file cannot redirect a Bearer token
+    /// or `WWW-Authenticate` challenge to an attacker-controlled server.
+    nonisolated static func validatedGatewayHost(_ rawHost: String) throws -> String {
+        let trimmed = rawHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              !trimmed.contains("://"),
+              !trimmed.contains("/"),
+              !trimmed.contains("@"),
+              !trimmed.contains("?"),
+              !trimmed.contains("#"),
+              let components = URLComponents(string: "https://\(trimmed)"),
+              let host = components.host?.lowercased(), !host.isEmpty,
+              components.user == nil,
+              components.password == nil,
+              components.path.isEmpty,
+              components.query == nil,
+              components.fragment == nil
+        else {
+            throw EntraError("invalid AVD gateway host \(rawHost)")
+        }
+        guard isTrustedAVDHost(host) else {
+            throw EntraError("untrusted AVD gateway host \(host)")
+        }
+        return host
+    }
+
+    /// Restricts Entra token redemption to known Microsoft AVD client IDs.
+    nonisolated static func validatedClientID(_ rawClientID: String) throws -> String {
+        let trimmed = rawClientID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard trustedClientIDs.contains(trimmed) else {
+            throw EntraError("untrusted AVD client ID \(rawClientID)")
+        }
+        return trimmed
+    }
+
+    /// Ensures every resource scope requested belongs to a Microsoft AVD
+    /// endpoint (plus standard OIDC scopes), preventing silent refresh-token
+    /// redemption for arbitrary resources.
+    nonisolated static func validatedScope(_ rawScope: String) throws -> String {
+        let tokens = rawScope.split(whereSeparator: \.isWhitespace).map(String.init)
+        guard !tokens.isEmpty else {
+            throw EntraError("empty Entra scope")
+        }
+        var sawResource = false
+        for token in tokens {
+            let lower = token.lowercased()
+            if oidcScopes.contains(lower) {
+                continue
+            }
+            if let components = URLComponents(string: token),
+               components.scheme?.lowercased() == "https",
+               let host = components.host?.lowercased(),
+               components.user == nil,
+               components.password == nil,
+               components.query == nil,
+               components.fragment == nil,
+               isTrustedAVDHost(host)
+            {
+                sawResource = true
+                continue
+            }
+            if let slash = lower.firstIndex(of: "/"),
+               trustedResourceAppIDs.contains(String(lower[..<slash]))
+            {
+                sawResource = true
+                continue
+            }
+            throw EntraError("untrusted Entra scope \(token)")
+        }
+        guard sawResource else {
+            throw EntraError("Entra scope missing AVD resource")
+        }
+        return tokens.joined(separator: " ")
+    }
+
+    /// Scopes cached refresh tokens by account, authority, client ID, and
+    /// requested scope so tokens are never cross-redeemed across clients or resources.
+    nonisolated static func cacheKey(
+        account: String,
+        authority: String,
+        clientID: String,
+        scope: String
+    ) -> String {
+        "\(account) \(authority) \(clientID) \(scope)"
+    }
+
+    private nonisolated static func isTrustedAVDHost(_ host: String) -> Bool {
+        trustedAVDDomains.contains { domain in
+            host == domain || host.hasSuffix("." + domain)
+        }
     }
 
     private static func randomURLSafe(_ count: Int) -> String {

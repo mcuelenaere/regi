@@ -8,6 +8,7 @@ import KVMCore
 import Observation
 import OSLog
 import RDPKit
+import RDPKitAppKit
 import RDPKitAVD
 
 private let log = Logger(subsystem: "app.regi.mac", category: "rdp")
@@ -32,7 +33,8 @@ public final class RDPBackend: KVMBackend {
     public private(set) var latestStats: ConnectionStats?
     public private(set) var statsHistory: [ConnectionStats] = []
     public private(set) var remoteCursor: RemoteCursor?
-    public var supportsDynamicDesktopResize: Bool { true }
+    private var hasDisplayControl = false
+    public var supportsDynamicDesktopResize: Bool { hasDisplayControl }
 
     private static let maxStatsHistory = 60
 
@@ -132,11 +134,24 @@ public final class RDPBackend: KVMBackend {
         let size = initialDesktopSize()
         lastRequestedDesktopSize = (UInt32(size.width), UInt32(size.height))
         let cookie = autoReconnectCookie
+        let rdpFileText = endpoint.connectionFile ?? ""
+
+        // Allowlist AVD gateway hosts before any probe or Entra challenge runs.
+        let parsedProperties = RDPFileProperties(parsing: rdpFileText)
+        if parsedProperties.isAVDBrokered {
+            do {
+                _ = try EntraTokens.validatedGatewayHost(parsedProperties.gatewayHostname ?? "")
+            } catch {
+                stopReconnecting()
+                state = .failed(error.localizedDescription)
+                return
+            }
+        }
 
         let prepared: RDPAVDPreparedConnection
         do {
             prepared = try await RDPAVDConnection.prepare(
-                rdpFileText: endpoint.connectionFile ?? "",
+                rdpFileText: rdpFileText,
                 username: username,
                 password: password,
                 desktopWidth: size.width,
@@ -180,6 +195,7 @@ public final class RDPBackend: KVMBackend {
         let cancellation = RDPConnectionCancellation()
         let pointerMapper = self.pointerMapper
         let pinErrorBox = LockedBox<RDPAVDError?>(nil)
+        let untrustedCertBox = LockedBox<(host: String, reason: String)?>(nil)
         renderer.setPacing(true)
 
         let decodeQueue = RDPFrameDecodeQueue(
@@ -207,8 +223,24 @@ public final class RDPBackend: KVMBackend {
         let run = ActiveRun(cancellation: cancellation, decodeQueue: decodeQueue, finished: finished)
         activeRun = run
 
-        let certHandler = prepared.makeCertificateHandler(cancellation: cancellation) { pinError in
-            pinErrorBox.value = pinError
+        let allowSelfSigned = endpoint.allowSelfSignedCertificate
+        let fallbackHost = endpoint.host
+        let certHandler: RDPServerCertificateHandler = { certificate in
+            switch Self.evaluateCertificate(
+                certificate,
+                expectedPinSHA256: prepared.expectedCertificateSHA256,
+                allowSelfSigned: allowSelfSigned,
+                fallbackHost: fallbackHost
+            ) {
+            case .accept:
+                break
+            case .pinMismatch(let error):
+                pinErrorBox.value = error
+                cancellation.cancel()
+            case .untrusted(let host, let reason):
+                untrustedCertBox.value = (host: host, reason: reason)
+                cancellation.cancel()
+            }
         }
 
         let configuration = prepared.configuration
@@ -243,9 +275,14 @@ public final class RDPBackend: KVMBackend {
         let onWireReceive: RDPWireReceiveHandler = { sample in
             counters.recordWireReceive(byteCount: sample.byteCount)
         }
-        let onSessionEnded: @Sendable (RDPConnectionReport, RDPAVDError?) -> Void = { [weak self] report, pinError in
+        let onSessionEnded: @Sendable (RDPConnectionReport, RDPAVDError?, (host: String, reason: String)?) -> Void = { [weak self] report, pinError, untrustedCert in
             Task { @MainActor [weak self] in
-                self?.sessionEnded(report: report, pinError: pinError, generation: generation)
+                self?.sessionEnded(
+                    report: report,
+                    pinError: pinError,
+                    untrustedCert: untrustedCert,
+                    generation: generation
+                )
             }
         }
         Thread.detachNewThread {
@@ -271,7 +308,8 @@ public final class RDPBackend: KVMBackend {
             decodeQueue.cancel()
             finished.signal()
             let pinError = pinErrorBox.value
-            onSessionEnded(report, pinError)
+            let untrustedCert = untrustedCertBox.value
+            onSessionEnded(report, pinError, untrustedCert)
         }
     }
 
@@ -287,12 +325,14 @@ public final class RDPBackend: KVMBackend {
         reconnectAttempt = 0
         state = .connected
         textClipboard.isAvailable = clipboardSession != nil
+        session.send(.synchronize(toggleFlags: Self.toggleFlags(rawFlags: UInt64(NSEvent.modifierFlags.rawValue))))
         startStatsLoop()
     }
 
     private func displayControlBecameReady(_ session: RDPDisplayControlSession, generation: Int) {
         guard generation == self.generation else { return }
         displayControlSession = session
+        hasDisplayControl = true
         if let preferred = preferredDesktopSize,
            lastRequestedDesktopSize.map({ $0 != preferred }) ?? true
         {
@@ -323,7 +363,12 @@ public final class RDPBackend: KVMBackend {
         textClipboard.onRemoteText?(text)
     }
 
-    private func sessionEnded(report: RDPConnectionReport, pinError: RDPAVDError?, generation: Int) {
+    private func sessionEnded(
+        report: RDPConnectionReport,
+        pinError: RDPAVDError?,
+        untrustedCert: (host: String, reason: String)?,
+        generation: Int
+    ) {
         guard generation == self.generation else { return }
         if let cookie = report.rdpAutoReconnectCookie {
             autoReconnectCookie = cookie
@@ -331,6 +376,7 @@ public final class RDPBackend: KVMBackend {
         activeRun = nil
         inputSession = nil
         displayControlSession = nil
+        hasDisplayControl = false
         clipboardSession = nil
         resizeDebounceTask?.cancel()
         resizeDebounceTask = nil
@@ -350,9 +396,19 @@ public final class RDPBackend: KVMBackend {
             state = .failed(pinError.localizedDescription)
             return
         }
-        let reason = report.error ?? "Disconnected"
-        log.info("RDP session ended: stage=\(report.stage, privacy: .public) failure=\(String(describing: report.failure), privacy: .public) credSSP=\(String(describing: report.credSSPVersion), privacy: .public) protocols=\((report.selectedProtocols ?? []).joined(separator: ","), privacy: .public) target=\(report.targetHost, privacy: .public):\(report.targetPort, privacy: .public) error=\(reason, privacy: .public)")
-        if let terminal = Self.terminalState(for: report.failure, reason: reason) {
+        if let untrustedCert {
+            // Untrusted TLS certificate without an explicit user opt-in.
+            stopReconnecting()
+            state = .awaitingTrustOverride(host: untrustedCert.host, reason: untrustedCert.reason)
+            return
+        }
+        let reason = report.error ?? report.remoteTermination?.description ?? "Disconnected"
+        log.info("RDP session ended: stage=\(report.stage, privacy: .public) failure=\(String(describing: report.failure), privacy: .public) termination=\(String(describing: report.remoteTermination), privacy: .public) credSSP=\(String(describing: report.credSSPVersion), privacy: .public) protocols=\((report.selectedProtocols ?? []).joined(separator: ","), privacy: .public) target=\(report.targetHost, privacy: .public):\(report.targetPort, privacy: .public) error=\(reason, privacy: .public)")
+        if let terminal = Self.terminalState(
+            for: report.failure,
+            remoteTermination: report.remoteTermination,
+            reason: reason
+        ) {
             stopReconnecting()
             if case .awaitingPassword = terminal {
                 lastPassword = nil
@@ -374,11 +430,58 @@ public final class RDPBackend: KVMBackend {
         reconnectAttempt = 0
     }
 
-    /// Maps non-retryable authentication/authorization failures to a terminal
-    /// `KVMState` so Regi prompts for a new password instead of hammering AD
-    /// (and locking out the account) or getting stuck on a stale Keychain entry.
-    nonisolated static func terminalState(for failure: RDPConnectionFailure?, reason: String) -> KVMState? {
-        guard let failure else { return nil }
+    enum CertificateDecision: Equatable, Sendable {
+        case accept
+        case pinMismatch(RDPAVDError)
+        case untrusted(host: String, reason: String)
+    }
+
+    /// Evaluates the presented server TLS certificate before any credentials
+    /// leave the client. When an AVD broker supplied a pin, enforces exact
+    /// SHA-256 equality; otherwise requires system trust or an explicit
+    /// per-host trust override (`allowSelfSigned`).
+    nonisolated static func evaluateCertificate(
+        _ certificate: RDPServerCertificateInfo,
+        expectedPinSHA256: String?,
+        allowSelfSigned: Bool,
+        fallbackHost: String
+    ) -> CertificateDecision {
+        if let expected = expectedPinSHA256 {
+            let actual = certificate.sha256?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if actual == expected.lowercased() {
+                return .accept
+            }
+            return .pinMismatch(.certificatePinMismatch(expected: expected, actual: certificate.sha256))
+        }
+        if certificate.trusted || allowSelfSigned {
+            return .accept
+        }
+        let host = certificate.host.isEmpty ? fallbackHost : certificate.host
+        let warning = certificate.warnings.first?.message ?? "Server certificate is not trusted by this system."
+        let reason: String
+        if let sha256 = certificate.sha256, !sha256.isEmpty {
+            reason = "\(warning)\nSHA-256: \(sha256)"
+        } else {
+            reason = warning
+        }
+        return .untrusted(host: host, reason: reason)
+    }
+
+    /// Maps non-retryable endings (normal sign-out, admin/other-client disconnect,
+    /// server terminations, and auth/authorization failures) to a terminal `KVMState`
+    /// so Regi never auto-reconnects into a sign-out or session-steal loop, and
+    /// prompts for a new password instead of hammering AD.
+    nonisolated static func terminalState(
+        for failure: RDPConnectionFailure?,
+        remoteTermination: RDPRemoteTermination? = nil,
+        reason: String
+    ) -> KVMState? {
+        guard let failure else {
+            guard let termination = remoteTermination else {
+                return .idle
+            }
+            return terminalState(for: termination, reason: reason)
+        }
         switch failure {
         case .credentialsRequired, .credSSPClosedAfterCredentials:
             return .awaitingPassword
@@ -391,8 +494,26 @@ public final class RDPBackend: KVMBackend {
             }
         case .earlyUserAuthorizationDenied:
             return .failed(reason)
+        case .serverTermination(let termination):
+            return terminalState(for: termination, reason: reason)
         default:
             return nil
+        }
+    }
+
+    private nonisolated static func terminalState(
+        for termination: RDPRemoteTermination,
+        reason: String
+    ) -> KVMState {
+        switch termination.category {
+        case .user:
+            return .idle
+        case .replaced:
+            return .kicked
+        case .freshCredentialsRequired:
+            return .awaitingPassword
+        default:
+            return .failed(reason)
         }
     }
 
@@ -445,6 +566,7 @@ public final class RDPBackend: KVMBackend {
         pointerMapper.reset()
         inputSession = nil
         displayControlSession = nil
+        hasDisplayControl = false
         clipboardSession = nil
         textClipboard.isAvailable = false
         remoteClipboardText = nil
@@ -458,6 +580,10 @@ public final class RDPBackend: KVMBackend {
     }
 
     public func setPreferredDesktopSize(width: Int, height: Int) {
+        // Always cancel any pending resize first so returning to the active size
+        // (or shrinking below the protocol minimum) drops the stale update.
+        resizeDebounceTask?.cancel()
+        resizeDebounceTask = nil
         guard width >= 200, height >= 200 else { return }
         let clamped = Self.clampedDesktopSize(width: width, height: height)
         preferredDesktopSize = clamped
@@ -465,7 +591,6 @@ public final class RDPBackend: KVMBackend {
               lastRequestedDesktopSize.map({ $0 != clamped }) ?? true
         else { return }
 
-        resizeDebounceTask?.cancel()
         resizeDebounceTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
             guard let self, !Task.isCancelled else { return }
@@ -605,6 +730,13 @@ public final class RDPBackend: KVMBackend {
     }
 
     public func handleFlagsChanged(virtualKeyCode keyCode: UInt16, rawFlags: UInt64, source _: KeyEventSource) {
+        // Caps Lock (kVK_CapsLock = 0x39) has no device-dependent press/release
+        // flag on macOS: sync the exact toggle state to Windows so Caps Lock
+        // never drifts out of step on every second press.
+        if keyCode == 0x39 {
+            inputSession?.send(.synchronize(toggleFlags: Self.toggleFlags(rawFlags: rawFlags)))
+            return
+        }
         let pressed: Bool
         if let bit = ModifierTracker.deviceFlagBit(forKeyCode: keyCode) {
             pressed = rawFlags & bit != 0
@@ -624,11 +756,19 @@ public final class RDPBackend: KVMBackend {
     }
 
     private func key(_ keyCode: UInt16, down: Bool) {
-        guard let scancode = XTScancode.byVirtualKeyCode[keyCode] else { return }
-        inputSession?.send(.keyboard(
-            scancode: RDPKeyboardScancode(code: UInt16(scancode.code), isExtended: scancode.extended),
-            isReleased: !down
-        ))
+        guard let scancode = RDPMacKeyboardMapping.scancode(forKeyCode: keyCode) else { return }
+        inputSession?.send(.keyboard(scancode: scancode, isReleased: !down))
+    }
+
+    /// Builds RDP toggle-key flags from macOS `NSEvent.ModifierFlags`, keeping
+    /// Num Lock enabled (Mac keyboards have no Num Lock indicator) and mirroring
+    /// Caps Lock directly.
+    nonisolated static func toggleFlags(rawFlags: UInt64) -> RDPToggleKeyFlags {
+        var flags: RDPToggleKeyFlags = [.numLock]
+        if NSEvent.ModifierFlags(rawValue: UInt(rawFlags)).contains(.capsLock) {
+            flags.insert(.capsLock)
+        }
+        return flags
     }
 
     public func sendPointerMotion(normalizedX: Int32, normalizedY: Int32, buttons: MouseButtons) {
@@ -645,9 +785,12 @@ public final class RDPBackend: KVMBackend {
         }
     }
 
-    // ponytail: pointer lock (relative motion) does nothing yet; a Windows
-    // desktop takes absolute positions.
-    public func sendMouseRelative(dx: Int8, dy: Int8, buttons: MouseButtons) {}
+    public func sendMouseRelative(dx: Int8, dy: Int8, buttons: MouseButtons) {
+        let events = pointerMapper.relativePointer(dx: dx, dy: dy, buttons: buttons)
+        if !events.isEmpty {
+            inputSession?.send(events)
+        }
+    }
 
     public func sendWheelReport(wheelY: Int8, wheelX: Int8) {
         let events = pointerMapper.wheel(vertical: wheelY, horizontal: wheelX)
@@ -767,27 +910,42 @@ final class RDPPointerMapper: @unchecked Sendable {
             guard frameWidth > 0, frameHeight > 0 else { return [] }
             let x = Self.scale(normalizedX, pixels: frameWidth)
             let y = Self.scale(normalizedY, pixels: frameHeight)
-            lastX = x
-            lastY = y
-
-            var events: [RDPSlowPathInputEvent] = [.pointerMove(x: x, y: y)]
-            let previous = heldButtons
-            heldButtons = buttons
-
-            let mapping: [(MouseButtons, RDPPointerButton)] = [
-                (.left, .left),
-                (.right, .right),
-                (.middle, .middle),
-            ]
-            for (mask, button) in mapping {
-                let wasDown = previous.contains(mask)
-                let isDown = buttons.contains(mask)
-                if wasDown != isDown {
-                    events.append(.pointerButton(button: button, isDown: isDown, x: x, y: y))
-                }
-            }
-            return events
+            return moveLocked(toX: x, y: y, buttons: buttons)
         }
+    }
+
+    /// Pointer lock: folds relative deltas onto the last absolute pointer
+    /// position, clamped to the remote framebuffer, matching `VNCBackend`.
+    func relativePointer(dx: Int8, dy: Int8, buttons: MouseButtons) -> [RDPSlowPathInputEvent] {
+        lock.withLock {
+            guard frameWidth > 0, frameHeight > 0 else { return [] }
+            let x = UInt16(min(max(Int(lastX) + Int(dx), 0), frameWidth - 1))
+            let y = UInt16(min(max(Int(lastY) + Int(dy), 0), frameHeight - 1))
+            return moveLocked(toX: x, y: y, buttons: buttons)
+        }
+    }
+
+    private func moveLocked(toX x: UInt16, y: UInt16, buttons: MouseButtons) -> [RDPSlowPathInputEvent] {
+        lastX = x
+        lastY = y
+
+        var events: [RDPSlowPathInputEvent] = [.pointerMove(x: x, y: y)]
+        let previous = heldButtons
+        heldButtons = buttons
+
+        let mapping: [(MouseButtons, RDPPointerButton)] = [
+            (.left, .left),
+            (.right, .right),
+            (.middle, .middle),
+        ]
+        for (mask, button) in mapping {
+            let wasDown = previous.contains(mask)
+            let isDown = buttons.contains(mask)
+            if wasDown != isDown {
+                events.append(.pointerButton(button: button, isDown: isDown, x: x, y: y))
+            }
+        }
+        return events
     }
 
     /// One event of 120 units (WHEEL_DELTA) per notch, capped at 8 per axis.

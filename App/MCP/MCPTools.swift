@@ -104,14 +104,33 @@ enum MCPTools {
     // MARK: - Hosts and sessions
 
     private static func listHosts() async throws -> Outcome {
-        let hosts: [Value] = MCPHost.shared.hostStore.hosts.map { host in
-            ["id": .string(hostID(host)), "name": .string(host.displayName), "kind": .string(host.kind.displayName),
-             "session_open": .bool(MCPHost.shared.session(for: KVMSessionWindowID(saved: host)) != nil)]
+        let hosts: [Value] = hostEntries(in: MCPHost.shared.hostStore.hosts).map { entry in
+            let host = entry.host
+            return ["id": .string(entry.id), "name": .string(host.displayName), "kind": .string(host.kind.displayName),
+                    "session_open": .bool(MCPHost.shared.session(for: KVMSessionWindowID(saved: host)) != nil)]
         }
         return Outcome(content: [json(.array(hosts))], summary: "\(hosts.count) hosts")
     }
 
-    private static func hostID(_ host: SavedHost) -> String { "\(host.host):\(host.port)" }
+    /// Stable, unique MCP id for each saved host: `host:port` for JetKVM/PiKVM/VNC,
+    /// `user@host:port` for RDP when a username is set, plus `#2`, `#3`, … if two
+    /// saved entries still share the same base (e.g. two AVD `.rdp` files with the
+    /// same `full address` and user).
+    private static func hostEntries(in hosts: [SavedHost]) -> [(id: String, host: SavedHost)] {
+        var seen: [String: Int] = [:]
+        return hosts.map { host in
+            let base: String
+            if host.kind == .rdp, !host.username.isEmpty {
+                base = "\(host.username)@\(host.host):\(host.port)"
+            } else {
+                base = "\(host.host):\(host.port)"
+            }
+            let count = (seen[base] ?? 0) + 1
+            seen[base] = count
+            let id = count == 1 ? base : "\(base)#\(count)"
+            return (id: id, host: host)
+        }
+    }
 
     /// SwiftUI's `openWindow`, which `HostsView` hands over when it appears.
     /// Regi can launch with no windows at all, so open the Hosts window if it
@@ -127,10 +146,21 @@ enum MCPTools {
 
     private static func openSession(_ a: Args) async throws -> Outcome {
         let wanted = try a.required("host")
-        let store = MCPHost.shared.hostStore
-        guard let host = store.hosts.first(where: { hostID($0) == wanted })
-            ?? store.hosts.first(where: { $0.displayName.caseInsensitiveCompare(wanted) == .orderedSame })
-        else { throw Failure("no saved host \"\(wanted)\"; see list_hosts") }
+        let entries = hostEntries(in: MCPHost.shared.hostStore.hosts)
+        let host: SavedHost
+        if let exact = entries.first(where: { $0.id == wanted }) {
+            host = exact.host
+        } else {
+            let nameMatches = entries.filter { $0.host.displayName.caseInsensitiveCompare(wanted) == .orderedSame }
+            if nameMatches.count > 1 {
+                let ids = nameMatches.map(\.id).joined(separator: ", ")
+                throw Failure("ambiguous host \"\(wanted)\"; pass one of the ids from list_hosts: \(ids)")
+            }
+            guard let matched = nameMatches.first?.host else {
+                throw Failure("no saved host \"\(wanted)\"; see list_hosts")
+            }
+            host = matched
+        }
 
         let windowID = KVMSessionWindowID(saved: host)
         // An already-open window is just brought forward.

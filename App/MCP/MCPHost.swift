@@ -281,7 +281,12 @@ final class MCPHost {
     func register(_ windowID: KVMSessionWindowID, session: Session, terminals: HostTerminals,
                   close: @escaping () -> Void, gate: @escaping () -> Bool) {
         guard !sessions.values.contains(where: { $0.session === session }) else { return }
-        let base = "\(windowID.host):\(windowID.port)"
+        let base: String
+        if windowID.kind == .rdp, !windowID.username.isEmpty {
+            base = "\(windowID.username)@\(windowID.host):\(windowID.port)"
+        } else {
+            base = "\(windowID.host):\(windowID.port)"
+        }
         var id = base, number = 1
         while sessions[id] != nil {
             number += 1

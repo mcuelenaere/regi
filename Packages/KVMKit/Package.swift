@@ -104,6 +104,7 @@ let package = Package(
                 "RDPBackendKit",
                 "KVMCore",
                 .product(name: "RDPKit", package: "RDPKit"),
+                .product(name: "RDPKitAppKit", package: "RDPKit"),
                 .product(name: "RDPKitAVD", package: "RDPKit"),
             ]
         ),

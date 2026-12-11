@@ -552,7 +552,7 @@ final class KVMVideoView: NSView {
     }
 
     private func reportPreferredDesktopSize() {
-        guard let session, session.supportsDynamicDesktopResize else { return }
+        guard let session else { return }
         let w = Int(bounds.width.rounded())
         let h = Int(bounds.height.rounded())
         guard w >= 200, h >= 200 else { return }
