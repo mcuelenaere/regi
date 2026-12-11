@@ -255,11 +255,19 @@ struct StatusStrip: View {
     /// The readout opens the full Stats popover (also ⌘I).
     private var statsButton: some View {
         Button { showStats.toggle() } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "chart.line.uptrend.xyaxis")
-                videoSection
-                Image(systemName: showStats ? "chevron.down" : "chevron.up")
-                    .font(.system(size: 8, weight: .bold))
+            ZStack(alignment: .leading) {
+                // Keep a constant line height even when videoSection is empty
+                // (e.g. idle RDP/VNC at 0 fps); otherwise StatusStrip shrinks by
+                // 1 pt and bounces dynamic-resize backends between two heights.
+                Text("0")
+                    .hidden()
+                    .accessibilityHidden(true)
+                HStack(spacing: 6) {
+                    Image(systemName: "chart.line.uptrend.xyaxis")
+                    videoSection
+                    Image(systemName: showStats ? "chevron.down" : "chevron.up")
+                        .font(.system(size: 8, weight: .bold))
+                }
             }
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
