@@ -142,6 +142,15 @@ public final class RDPBackend: KVMBackend {
                     return token
                 }
             )
+        } catch let error as RDPAVDError {
+            guard generation == self.generation else { return }
+            if case .tokenUnavailable = error {
+                stopReconnecting()
+                state = .failed(error.localizedDescription)
+            } else {
+                handleConnectFailure(error.localizedDescription)
+            }
+            return
         } catch {
             guard generation == self.generation else { return }
             handleConnectFailure(error.localizedDescription)
@@ -262,16 +271,53 @@ public final class RDPBackend: KVMBackend {
 
         if let pinError {
             // Certificate pin mismatch is terminal: never auto-reconnect.
+            stopReconnecting()
             state = .failed(pinError.localizedDescription)
             return
         }
         let reason = report.error ?? "Disconnected"
         log.info("RDP session ended: stage=\(report.stage, privacy: .public) failure=\(String(describing: report.failure), privacy: .public) credSSP=\(String(describing: report.credSSPVersion), privacy: .public) protocols=\((report.selectedProtocols ?? []).joined(separator: ","), privacy: .public) target=\(report.targetHost, privacy: .public):\(report.targetPort, privacy: .public) error=\(reason, privacy: .public)")
+        if let terminal = Self.terminalState(for: report.failure, reason: reason) {
+            stopReconnecting()
+            if case .awaitingPassword = terminal {
+                lastPassword = nil
+            }
+            state = terminal
+            return
+        }
         if hasBeenConnectedThisSession {
             log.info("RDP session ended after connecting (\(reason, privacy: .public)); scheduling reconnect")
             scheduleReconnect()
         } else {
             state = .failed(reason)
+        }
+    }
+
+    private func stopReconnecting() {
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        reconnectAttempt = 0
+    }
+
+    /// Maps non-retryable authentication/authorization failures to a terminal
+    /// `KVMState` so Regi prompts for a new password instead of hammering AD
+    /// (and locking out the account) or getting stuck on a stale Keychain entry.
+    nonisolated static func terminalState(for failure: RDPConnectionFailure?, reason: String) -> KVMState? {
+        guard let failure else { return nil }
+        switch failure {
+        case .credentialsRequired, .credSSPClosedAfterCredentials:
+            return .awaitingPassword
+        case .credSSP(let status):
+            switch status {
+            case .wrongPassword, .logonFailure, .noSuchUser:
+                return .awaitingPassword
+            default:
+                return .failed(reason)
+            }
+        case .earlyUserAuthorizationDenied:
+            return .failed(reason)
+        default:
+            return nil
         }
     }
 

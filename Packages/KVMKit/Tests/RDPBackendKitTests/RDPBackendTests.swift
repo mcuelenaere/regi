@@ -67,4 +67,26 @@ final class RDPBackendTests: XCTestCase {
         XCTAssertEqual(RDPClipboardText.fromWindows("x\r\ny\0"), "x\ny")
         XCTAssertEqual(RDPClipboardText.fromWindows("café\r\n日本語\r\nline 3"), "café\n日本語\nline 3")
     }
+
+    func testAuthFailuresPromptForPasswordInsteadOfRetrying() {
+        XCTAssertEqual(RDPBackend.terminalState(for: .credentialsRequired, reason: "missing"), .awaitingPassword)
+        XCTAssertEqual(RDPBackend.terminalState(for: .credSSPClosedAfterCredentials, reason: "closed"), .awaitingPassword)
+        XCTAssertEqual(RDPBackend.terminalState(for: .credSSP(status: .logonFailure), reason: "bad creds"), .awaitingPassword)
+        XCTAssertEqual(RDPBackend.terminalState(for: .credSSP(status: .wrongPassword), reason: "wrong"), .awaitingPassword)
+        XCTAssertEqual(RDPBackend.terminalState(for: .credSSP(status: .noSuchUser), reason: "unknown"), .awaitingPassword)
+
+        // Account lockout and access denial are terminal failures, not password prompts or reconnect loops.
+        XCTAssertEqual(
+            RDPBackend.terminalState(for: .credSSP(status: .accountLockedOut), reason: "locked out"),
+            .failed("locked out")
+        )
+        XCTAssertEqual(
+            RDPBackend.terminalState(for: .earlyUserAuthorizationDenied, reason: "denied"),
+            .failed("denied")
+        )
+
+        // Transient network drops remain eligible for auto-reconnect after a live session.
+        XCTAssertNil(RDPBackend.terminalState(for: .connectionLost, reason: "reset"))
+        XCTAssertNil(RDPBackend.terminalState(for: .timedOut, reason: "timeout"))
+    }
 }
