@@ -208,20 +208,20 @@ final class RDPTerminalControllerTests: XCTestCase {
         XCTAssertEqual(
             transport.sentFrames,
             [
-                .start(sessionID: 1, cols: 100, rows: 24, command: ""),
-                .start(sessionID: 2, cols: 120, rows: 30, command: ""),
-                .resize(sessionID: 1, cols: 110, rows: 26),
-                .data(sessionID: 1, data: Data("echo one\r".utf8)),
-                .data(sessionID: 2, data: Data("echo two\r".utf8)),
+                .start(sessionID: 2, cols: 100, rows: 24, command: ""),
+                .start(sessionID: 3, cols: 120, rows: 30, command: ""),
+                .resize(sessionID: 2, cols: 110, rows: 26),
+                .data(sessionID: 2, data: Data("echo one\r".utf8)),
+                .data(sessionID: 3, data: Data("echo two\r".utf8)),
             ]
         )
 
-        // Interleaved output + Ping + Exit for session 1; session 2 stays alive!
+        // Interleaved output + Ping + Exit for session 2; session 3 stays alive!
         var combined = Data()
         combined.append(RDPTerminalFrame.ping(Data([0xDE, 0xAD])).encode())
-        combined.append(RDPTerminalFrame.data(sessionID: 1, data: Data("one\r\n".utf8)).encode())
-        combined.append(RDPTerminalFrame.data(sessionID: 2, data: Data("two\r\n".utf8)).encode())
-        combined.append(RDPTerminalFrame.exit(sessionID: 1, exitCode: 0).encode())
+        combined.append(RDPTerminalFrame.data(sessionID: 2, data: Data("one\r\n".utf8)).encode())
+        combined.append(RDPTerminalFrame.data(sessionID: 3, data: Data("two\r\n".utf8)).encode())
+        combined.append(RDPTerminalFrame.exit(sessionID: 2, exitCode: 0).encode())
 
         // Split arbitrarily to verify stream reassembly across chunks.
         let split = combined.count / 2
@@ -236,14 +236,14 @@ final class RDPTerminalControllerTests: XCTestCase {
         let reason1 = await g1.endReason()
         XCTAssertEqual(reason1, "The shell exited")
 
-        // DVC must NOT have been closed when session 1 exited; Ping must have been answered.
+        // DVC must NOT have been closed when session 2 exited; Ping must have been answered.
         XCTAssertEqual(transport.closedCount, 0)
         XCTAssertEqual(transport.sentFrames.last, .pong(Data([0xDE, 0xAD])))
 
-        // Closing session 2 from the client sends Frame::Close(2) without closing the DVC.
+        // Closing session 3 from the client sends Frame::Close(3) without closing the DVC.
         g2.close()
         XCTAssertEqual(transport.closedCount, 0)
-        XCTAssertEqual(transport.sentFrames.last, .close(sessionID: 2))
+        XCTAssertEqual(transport.sentFrames.last, .close(sessionID: 3))
 
         var out2 = Data()
         for await chunk in g2.output {
@@ -251,10 +251,10 @@ final class RDPTerminalControllerTests: XCTestCase {
         }
         XCTAssertEqual(out2, Data("two\r\n".utf8))
 
-        // Opening a third shell immediately works on the still-open DVC with sessionID 3.
+        // Opening a third shell immediately works on the still-open DVC with sessionID 4.
         let g3 = try controller.openTerminal()
         g3.resize(rows: 20, cols: 80)
-        XCTAssertEqual(transport.sentFrames.last, .start(sessionID: 3, cols: 80, rows: 20, command: ""))
+        XCTAssertEqual(transport.sentFrames.last, .start(sessionID: 4, cols: 80, rows: 20, command: ""))
         g3.close()
     }
 
@@ -268,15 +268,15 @@ final class RDPTerminalControllerTests: XCTestCase {
         let g2 = try controller.openTerminal()
         let g3 = try controller.openTerminal()
 
-        controller.channelReceivedData(channelID: 1, data: RDPTerminalFrame.exit(sessionID: 1, exitCode: 42).encode())
+        controller.channelReceivedData(channelID: 1, data: RDPTerminalFrame.exit(sessionID: 2, exitCode: 42).encode())
         for await _ in g1.output {}
         let r1 = await g1.endReason()
         XCTAssertEqual(r1, "The shell exited with code 42")
 
-        // Per-session error only ends session 2; session 3 remains open.
+        // Per-session error only ends session 3; session 4 remains open.
         controller.channelReceivedData(
             channelID: 1,
-            data: RDPTerminalFrame.error(sessionID: 2, message: "CreateProcessW failed").encode()
+            data: RDPTerminalFrame.error(sessionID: 3, message: "CreateProcessW failed").encode()
         )
         for await _ in g2.output {}
         let r2 = await g2.endReason()
@@ -352,5 +352,227 @@ final class RDPTerminalControllerTests: XCTestCase {
         let r2 = await g2.endReason()
         XCTAssertEqual(r1, "Disconnected")
         XCTAssertEqual(r2, "Disconnected")
+    }
+
+    @MainActor
+    func testStaleCloseFromPreviousChannelWithReusedChannelIDDoesNotKillNewShell() async throws {
+        let controller = RDPTerminalController()
+        let transport1 = MockTransport(channelID: 10)
+        controller.channelOpened(transport1)
+
+        let oldShell = try controller.openTerminal()
+        oldShell.resize(rows: 24, cols: 80)
+
+        // Simulate RDP reconnect / rdpty reopening the DVC with the exact same channel ID.
+        controller.reset(reason: "Disconnected")
+        let transport2 = MockTransport(channelID: 10)
+        controller.channelOpened(transport2)
+
+        let liveShell = try controller.openTerminal()
+        liveShell.resize(rows: 24, cols: 80)
+
+        // User closes the ended tab from the previous channel.
+        oldShell.close()
+
+        // Must NOT send Close(2) on the new channel or end liveShell.
+        XCTAssertEqual(transport2.sentFrames, [.start(sessionID: 2, cols: 80, rows: 24, command: "")])
+        controller.channelReceivedData(channelID: 10, data: RDPTerminalFrame.data(sessionID: 2, data: Data("alive".utf8)).encode())
+        controller.channelReceivedData(channelID: 10, data: RDPTerminalFrame.exit(sessionID: 2, exitCode: 0).encode())
+
+        var out = Data()
+        for await chunk in liveShell.output {
+            out.append(chunk)
+        }
+        XCTAssertEqual(out, Data("alive".utf8))
+    }
+
+    @MainActor
+    func testTrailingDataAfterClosingImmediateSessionDoesNotReviveImmediateMode() async throws {
+        let controller = RDPTerminalController()
+        let transport = MockTransport(channelID: 5)
+        controller.channelOpened(transport)
+
+        // Adopt immediate session 1 and then close it from the client.
+        controller.channelReceivedData(
+            channelID: 5,
+            data: RDPTerminalFrame.data(sessionID: 1, data: Data("banner".utf8)).encode()
+        )
+        let first = try controller.openTerminal()
+        first.close()
+
+        // Trailing ConPTY output for session 1 arrives before Exit(1).
+        controller.channelReceivedData(
+            channelID: 5,
+            data: RDPTerminalFrame.data(sessionID: 1, data: Data("stale trailing output".utf8)).encode()
+        )
+
+        // Opening the next tab must start a fresh client session (ID 2), NOT re-adopt dead session 1.
+        let second = try controller.openTerminal()
+        second.resize(rows: 25, cols: 90)
+        XCTAssertEqual(
+            transport.sentFrames,
+            [
+                .close(sessionID: 1),
+                .start(sessionID: 2, cols: 90, rows: 25, command: ""),
+            ]
+        )
+        second.close()
+    }
+
+    @MainActor
+    func testOpeningBeforeImmediateDataArrivesAvoidsSession1Collision() async throws {
+        let controller = RDPTerminalController()
+        let transport = MockTransport(channelID: 5)
+        controller.channelOpened(transport)
+
+        // Client opens a tab before --immediate session 1's first bytes arrive.
+        let early = try controller.openTerminal()
+        early.resize(rows: 24, cols: 80)
+        XCTAssertEqual(transport.sentFrames, [.start(sessionID: 2, cols: 80, rows: 24, command: "")])
+
+        // Session 1's output arrives afterward; next tab can still adopt session 1 cleanly.
+        controller.channelReceivedData(
+            channelID: 5,
+            data: RDPTerminalFrame.data(sessionID: 1, data: Data("PS> ".utf8)).encode()
+        )
+        let adopted = try controller.openTerminal()
+        adopted.resize(rows: 30, cols: 100)
+        XCTAssertEqual(
+            transport.sentFrames,
+            [
+                .start(sessionID: 2, cols: 80, rows: 24, command: ""),
+                .resize(sessionID: 1, cols: 100, rows: 30),
+            ]
+        )
+        early.close()
+        adopted.close()
+    }
+
+    @MainActor
+    func testSecondChannelOpenedClosesPreviousTransport() async throws {
+        let controller = RDPTerminalController()
+        let transport1 = MockTransport(channelID: 1)
+        controller.channelOpened(transport1)
+        let oldShell = try controller.openTerminal()
+
+        let transport2 = MockTransport(channelID: 2)
+        controller.channelOpened(transport2)
+
+        XCTAssertEqual(transport1.closedCount, 1)
+        XCTAssertEqual(transport2.closedCount, 0)
+        XCTAssertTrue(controller.canOpenTerminal)
+
+        for await _ in oldShell.output {}
+    }
+
+    @MainActor
+    func testLargeSendSplitsIntoChunksUnderMaxPayloadLength() async throws {
+        let controller = RDPTerminalController()
+        let transport = MockTransport(channelID: 3)
+        controller.channelOpened(transport)
+
+        let shell = try controller.openTerminal()
+        shell.resize(rows: 24, cols: 80)
+
+        let totalLength = RDPTerminalProtocol.maxPayloadLength + 500
+        var payload = Data(capacity: totalLength)
+        for i in 0 ..< totalLength {
+            payload.append(UInt8(i & 0xFF))
+        }
+        shell.send(payload)
+
+        let dataFrames = transport.sentFrames.compactMap { frame -> Data? in
+            if case let .data(sessionID, data) = frame {
+                XCTAssertEqual(sessionID, 2)
+                return data
+            }
+            return nil
+        }
+        XCTAssertGreaterThan(dataFrames.count, 1)
+        for chunk in dataFrames {
+            XCTAssertLessThanOrEqual(chunk.count, RDPTerminalController.maxOutboundDataChunkBytes)
+            XCTAssertLessThanOrEqual(chunk.count, RDPTerminalProtocol.maxPayloadLength)
+        }
+        let reassembled = dataFrames.reduce(into: Data()) { $0.append($1) }
+        XCTAssertEqual(reassembled, payload)
+        shell.close()
+    }
+
+    @MainActor
+    func testImmediatePreOpenBufferRetainsTailWhenExceedingCap() async throws {
+        let controller = RDPTerminalController()
+        let transport = MockTransport(channelID: 6)
+        controller.channelOpened(transport)
+
+        let cap = RDPTerminalController.maxPreOpenBufferBytes
+        let chunkA = Data(repeating: 0x41, count: cap / 2) // 'A' (evicted)
+        let chunkB = Data(repeating: 0x42, count: cap / 2) // 'B' (kept, first half)
+        let chunkC = Data(repeating: 0x43, count: cap / 2) // 'C' (kept, second half)
+
+        for chunk in [chunkA, chunkB, chunkC] {
+            controller.channelReceivedData(
+                channelID: 6,
+                data: RDPTerminalFrame.data(sessionID: 1, data: chunk).encode()
+            )
+        }
+
+        let shell = try controller.openTerminal()
+        shell.close()
+
+        var replayed = Data()
+        for await chunk in shell.output {
+            replayed.append(chunk)
+        }
+        XCTAssertEqual(replayed.count, cap)
+        XCTAssertEqual(replayed, chunkB + chunkC)
+    }
+
+    @MainActor
+    func testCanOpenTerminalRemainsTrueAtShellCapWhileOpenTerminalRejects() async throws {
+        let controller = RDPTerminalController()
+        let transport = MockTransport(channelID: 7)
+        controller.channelOpened(transport)
+
+        var shells: [GuestTerminal] = []
+        for _ in 0 ..< RDPTerminalProtocol.maxConcurrentShells {
+            shells.append(try controller.openTerminal())
+        }
+
+        // Availability stays true so HostTerminals / MCP report the cap limit error
+        // instead of claiming the host has no terminal.
+        XCTAssertTrue(controller.canOpenTerminal)
+        XCTAssertThrowsError(try controller.openTerminal()) { error in
+            XCTAssertEqual(error as? GuestTerminalError, .unavailable)
+        }
+
+        for shell in shells {
+            shell.close()
+        }
+    }
+
+    @MainActor
+    func testUnknownFrameTagIsIgnoredWithoutClosingChannel() async throws {
+        let controller = RDPTerminalController()
+        let transport = MockTransport(channelID: 8)
+        controller.channelOpened(transport)
+
+        let shell = try controller.openTerminal()
+        shell.resize(rows: 24, cols: 80)
+
+        // Unknown tag 0x09 with a 5-byte payload, followed by valid data for session 2.
+        var wire = Data([0x09, 0x00, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x00])
+        wire.append(Data("extra".utf8))
+        wire.append(RDPTerminalFrame.data(sessionID: 2, data: Data("still alive".utf8)).encode())
+        controller.channelReceivedData(channelID: 8, data: wire)
+
+        XCTAssertEqual(transport.closedCount, 0)
+        XCTAssertTrue(controller.canOpenTerminal)
+
+        controller.channelReceivedData(channelID: 8, data: RDPTerminalFrame.exit(sessionID: 2, exitCode: 0).encode())
+        var out = Data()
+        for await chunk in shell.output {
+            out.append(chunk)
+        }
+        XCTAssertEqual(out, Data("still alive".utf8))
     }
 }

@@ -40,13 +40,18 @@ enum RDPTerminalEvent: Sendable {
 @MainActor
 @Observable
 final class RDPTerminalController {
-    /// True while an `rdpty::v1` DVC is open and below the concurrent shell cap.
+    /// True while an `rdpty::v1` DVC is open and ready to serve shells.
+    /// The concurrent-shell limit is enforced by `HostTerminals.open` (so callers
+    /// see the limit error instead of "offers no terminal") and backstopped in
+    /// `openTerminal()`.
     private(set) var canOpenTerminal = false
 
     @ObservationIgnored private var activeChannel: ChannelState?
 
     /// Maximum bytes buffered for an unclaimed `--immediate` shell (session 1) before a tab opens.
-    private static let maxPreOpenBufferBytes = 256 * 1024
+    static let maxPreOpenBufferBytes = 256 * 1024
+    /// Maximum payload bytes per outbound `Frame::Data` (well under `RDPTerminalProtocol.maxPayloadLength`).
+    static let maxOutboundDataChunkBytes = 64 * 1024
     private static let defaultCols: UInt16 = 120
     private static let defaultRows: UInt16 = 30
 
@@ -82,13 +87,17 @@ final class RDPTerminalController {
         let transport: any RDPTerminalTransport
         var decoder = RDPTerminalFrameDecoder()
         var isClosed = false
-        var nextSessionID: UInt32 = 1
+        /// Client-started shells start at 2 so session 1 remains reserved for `rdpty --immediate`.
+        var nextSessionID: UInt32 = RDPTerminalProtocol.immediateSessionID + 1
         var shells: [UInt32: ShellSession] = [:]
-        /// Buffered output for an eagerly-spawned `--immediate` shell (`session_id = 1`)
+        /// Buffered tail output for an eagerly-spawned `--immediate` shell (`session_id = 1`)
         /// that arrived before the user opened the first tab.
         var immediateBuffer: [Data] = []
         var immediateBufferedBytes = 0
         var immediateAvailable = false
+        /// Set once session 1 has been adopted or exited so trailing `Data(1)` frames
+        /// in flight after close can never re-arm `immediateAvailable`.
+        var immediateConsumed = false
 
         init(transport: any RDPTerminalTransport) {
             self.transport = transport
@@ -102,25 +111,55 @@ final class RDPTerminalController {
         }
 
         func allocateSessionID() -> UInt32 {
-            while nextSessionID == RDPTerminalProtocol.controlSessionID || shells[nextSessionID] != nil {
+            let firstClientID = RDPTerminalProtocol.immediateSessionID + 1
+            while nextSessionID <= RDPTerminalProtocol.immediateSessionID || shells[nextSessionID] != nil {
                 nextSessionID &+= 1
-                if nextSessionID == RDPTerminalProtocol.controlSessionID {
-                    nextSessionID = 1
+                if nextSessionID <= RDPTerminalProtocol.immediateSessionID {
+                    nextSessionID = firstClientID
                 }
             }
             let id = nextSessionID
             nextSessionID &+= 1
-            if nextSessionID == RDPTerminalProtocol.controlSessionID {
-                nextSessionID = 1
+            if nextSessionID <= RDPTerminalProtocol.immediateSessionID {
+                nextSessionID = firstClientID
             }
             return id
         }
 
-        func finishAllShells(reason: String?) {
-            isClosed = true
+        func appendImmediateData(_ bytes: Data, maxBytes: Int) {
+            guard !bytes.isEmpty, maxBytes > 0 else { return }
+            if bytes.count >= maxBytes {
+                immediateBuffer = [Data(bytes.suffix(maxBytes))]
+                immediateBufferedBytes = maxBytes
+                return
+            }
+            immediateBuffer.append(bytes)
+            immediateBufferedBytes += bytes.count
+            var overflow = immediateBufferedBytes - maxBytes
+            while overflow > 0, !immediateBuffer.isEmpty {
+                let firstCount = immediateBuffer[0].count
+                if firstCount <= overflow {
+                    immediateBuffer.removeFirst()
+                    immediateBufferedBytes -= firstCount
+                    overflow -= firstCount
+                } else {
+                    immediateBuffer[0] = Data(immediateBuffer[0].dropFirst(overflow))
+                    immediateBufferedBytes -= overflow
+                    overflow = 0
+                }
+            }
+        }
+
+        func clearImmediateBuffer() {
             immediateBuffer.removeAll()
             immediateBufferedBytes = 0
             immediateAvailable = false
+        }
+
+        func finishAllShells(reason: String?) {
+            isClosed = true
+            clearImmediateBuffer()
+            immediateConsumed = true
             let active = shells.values
             shells.removeAll()
             for shell in active {
@@ -132,6 +171,7 @@ final class RDPTerminalController {
     func channelOpened(_ transport: any RDPTerminalTransport) {
         if let existing = activeChannel {
             existing.finishAllShells(reason: nil)
+            _ = existing.transport.close()
         }
         activeChannel = ChannelState(transport: transport)
         refreshAvailability()
@@ -145,6 +185,11 @@ final class RDPTerminalController {
             let frame: RDPTerminalFrame?
             do {
                 frame = try channel.decoder.nextFrame()
+            } catch RDPTerminalProtocolError.unknownFrameType(let tag) {
+                // The length-delimited frame was already consumed by nextFrame(); ignore
+                // unrecognised tags so future rdpty minor additions don't kill active shells.
+                log.warning("ignoring unknown rdpty frame type 0x\(String(format: "%02x", tag), privacy: .public) on channel \(channelID, privacy: .public)")
+                continue
             } catch {
                 log.warning("rdpty protocol error on channel \(channelID, privacy: .public): \(String(describing: error), privacy: .public)")
                 failChannel(reason: "Terminal protocol error: \(error)")
@@ -174,19 +219,16 @@ final class RDPTerminalController {
 
         let (output, continuation) = AsyncStream.makeStream(of: Data.self)
         let adoptingImmediate = channel.immediateAvailable
+            && !channel.immediateConsumed
             && channel.shells[RDPTerminalProtocol.immediateSessionID] == nil
         let sessionID: UInt32
         if adoptingImmediate {
             sessionID = RDPTerminalProtocol.immediateSessionID
-            if channel.nextSessionID <= sessionID {
-                channel.nextSessionID = sessionID &+ 1
-            }
+            channel.immediateConsumed = true
             for chunk in channel.immediateBuffer {
                 continuation.yield(chunk)
             }
-            channel.immediateBuffer.removeAll()
-            channel.immediateBufferedBytes = 0
-            channel.immediateAvailable = false
+            channel.clearImmediateBuffer()
         } else {
             sessionID = channel.allocateSessionID()
         }
@@ -200,7 +242,6 @@ final class RDPTerminalController {
         refreshAvailability()
         log.info("opened rdpty shell session \(sessionID, privacy: .public) on channel \(channel.channelID, privacy: .public) (immediate=\(adoptingImmediate, privacy: .public))")
 
-        let channelID = channel.channelID
         return GuestTerminal(
             output: output,
             onSend: { [channel, shell] bytes in
@@ -214,7 +255,17 @@ final class RDPTerminalController {
                         command: ""
                     ))
                 }
-                channel.send(.data(sessionID: sessionID, data: bytes))
+                guard !bytes.isEmpty else { return }
+                var offset = bytes.startIndex
+                while offset < bytes.endIndex {
+                    let end = bytes.index(
+                        offset,
+                        offsetBy: Self.maxOutboundDataChunkBytes,
+                        limitedBy: bytes.endIndex
+                    ) ?? bytes.endIndex
+                    channel.send(.data(sessionID: sessionID, data: Data(bytes[offset ..< end])))
+                    offset = end
+                }
             },
             onResize: { [channel, shell] rows, cols in
                 guard !channel.isClosed, !shell.isFinished else { return }
@@ -227,8 +278,8 @@ final class RDPTerminalController {
                     channel.send(.resize(sessionID: sessionID, cols: c, rows: r))
                 }
             },
-            onClose: { [weak self] in
-                self?.closeShellFromClient(channelID: channelID, sessionID: sessionID)
+            onClose: { [weak self, channel, shell] in
+                self?.closeShellFromClient(channel: channel, shell: shell)
             },
             endReason: { [shell] in
                 shell.endReason
@@ -251,26 +302,24 @@ final class RDPTerminalController {
             guard !bytes.isEmpty else { return }
             if let shell = channel.shells[sessionID] {
                 shell.outputContinuation?.yield(bytes)
-            } else if sessionID == RDPTerminalProtocol.immediateSessionID, !channel.isClosed {
+            } else if sessionID == RDPTerminalProtocol.immediateSessionID,
+                      !channel.immediateConsumed,
+                      !channel.isClosed
+            {
                 channel.immediateAvailable = true
-                if channel.immediateBufferedBytes < Self.maxPreOpenBufferBytes {
-                    let remaining = Self.maxPreOpenBufferBytes - channel.immediateBufferedBytes
-                    let clipped = bytes.count <= remaining ? bytes : Data(bytes.prefix(remaining))
-                    channel.immediateBuffer.append(clipped)
-                    channel.immediateBufferedBytes += clipped.count
-                }
+                channel.appendImmediateData(bytes, maxBytes: Self.maxPreOpenBufferBytes)
             }
 
         case let .exit(sessionID, code):
             let reason = code == 0 ? "The shell exited" : "The shell exited with code \(code)"
             log.info("rdpty shell \(sessionID, privacy: .public) exited with code \(code, privacy: .public)")
+            if sessionID == RDPTerminalProtocol.immediateSessionID {
+                channel.immediateConsumed = true
+                channel.clearImmediateBuffer()
+            }
             if let shell = channel.shells.removeValue(forKey: sessionID) {
                 shell.finish(reason: reason)
                 refreshAvailability()
-            } else if sessionID == RDPTerminalProtocol.immediateSessionID {
-                channel.immediateBuffer.removeAll()
-                channel.immediateBufferedBytes = 0
-                channel.immediateAvailable = false
             }
 
         case let .error(sessionID, message):
@@ -278,9 +327,15 @@ final class RDPTerminalController {
             log.warning("rdpty server error (session \(sessionID, privacy: .public)): \(message, privacy: .public)")
             if sessionID == RDPTerminalProtocol.controlSessionID {
                 failChannel(reason: reason)
-            } else if let shell = channel.shells.removeValue(forKey: sessionID) {
-                shell.finish(reason: reason)
-                refreshAvailability()
+            } else {
+                if sessionID == RDPTerminalProtocol.immediateSessionID {
+                    channel.immediateConsumed = true
+                    channel.clearImmediateBuffer()
+                }
+                if let shell = channel.shells.removeValue(forKey: sessionID) {
+                    shell.finish(reason: reason)
+                    refreshAvailability()
+                }
             }
 
         case let .ping(payload):
@@ -291,16 +346,17 @@ final class RDPTerminalController {
         }
     }
 
-    private func closeShellFromClient(channelID: UInt32, sessionID: UInt32) {
-        guard let channel = activeChannel, channel.channelID == channelID else { return }
-        guard let shell = channel.shells.removeValue(forKey: sessionID) else { return }
+    private func closeShellFromClient(channel: ChannelState, shell: ShellSession) {
+        guard activeChannel === channel else { return }
+        guard channel.shells[shell.sessionID] === shell else { return }
+        channel.shells.removeValue(forKey: shell.sessionID)
         let shouldSendClose = shell.hasStarted && !shell.isFinished
         shell.finish(reason: nil)
         if shouldSendClose {
-            channel.send(.close(sessionID: sessionID))
+            channel.send(.close(sessionID: shell.sessionID))
         }
         refreshAvailability()
-        log.info("closed rdpty shell session \(sessionID, privacy: .public) from client")
+        log.info("closed rdpty shell session \(shell.sessionID, privacy: .public) from client")
     }
 
     private func failChannel(reason: String) {
@@ -315,8 +371,7 @@ final class RDPTerminalController {
         let available: Bool
         if let channel = activeChannel,
            !channel.isClosed,
-           !channel.transport.isEnded,
-           channel.shells.count < RDPTerminalProtocol.maxConcurrentShells
+           !channel.transport.isEnded
         {
             available = true
         } else {
