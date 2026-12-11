@@ -25,7 +25,7 @@ let package = Package(
         // so a version bump must update it too. 1.18 has
         // no plugin but compiles a Metal shader, which needs Xcode's
         // separately downloaded Metal toolchain.
-        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.5"),
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.6"),
         // Pure-Swift RDP library; forked from steelbrain/RDPKit
         // (branch feat/custom-dynamic-channels, on top of steelbrain/add-avd-support)
         // to add AVD gateway brokering, WebSocket transport, onServerRedirection
