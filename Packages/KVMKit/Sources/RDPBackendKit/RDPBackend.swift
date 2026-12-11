@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+import Accelerate
 import AppKit
 import CoreGraphics
 import CoreImage
@@ -808,16 +809,29 @@ final class RDPFrameConverter: @unchecked Sendable {
         let rowBytes = width * 4
         guard srcBytesPerRow >= rowBytes, dstBytesPerRow >= rowBytes else { return false }
 
-        for row in 0 ..< height {
-            let srcRow = srcBase.advanced(by: row * srcBytesPerRow).assumingMemoryBound(to: UInt32.self)
-            let dstRow = dstBase.advanced(by: row * dstBytesPerRow).assumingMemoryBound(to: UInt32.self)
-            for col in 0 ..< width {
-                // Force alpha to 0xFF (little-endian BGRA high byte) so transparent
-                // XRGB pixels from RDP codecs never render see-through on CALayer.
-                dstRow[col] = srcRow[col] | 0xFF00_0000
-            }
-        }
-        return true
+        var srcView = vImage_Buffer(
+            data: srcBase,
+            height: vImagePixelCount(height),
+            width: vImagePixelCount(width),
+            rowBytes: srcBytesPerRow
+        )
+        var dstView = vImage_Buffer(
+            data: dstBase,
+            height: vImagePixelCount(height),
+            width: vImagePixelCount(width),
+            rowBytes: dstBytesPerRow
+        )
+        // Overwrite byte 3 (alpha in little-endian 32BGRA: [B, G, R, A]) with 0xFF
+        // so transparent XRGB pixels from RDP codecs never render see-through on CALayer.
+        // In vImage's ARGB8888 channel mask, 0x8/0x4/0x2/0x1 map to bytes 0/1/2/3.
+        let err = vImageOverwriteChannelsWithScalar_ARGB8888(
+            0xFF,
+            &srcView,
+            &dstView,
+            0x1,
+            vImage_Flags(kvImageNoFlags)
+        )
+        return err == kvImageNoError
     }
 }
 
