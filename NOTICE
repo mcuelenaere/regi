@@ -33,6 +33,10 @@ licenses:
     https://github.com/stasel/WebRTC
     https://webrtc.googlesource.com/src/+/main/LICENSE
 
+  migueldeicaza/SwiftTerm
+    MIT License.
+    https://github.com/migueldeicaza/SwiftTerm
+
   apple/swift-protobuf
     Apache License 2.0.
     https://github.com/apple/swift-protobuf

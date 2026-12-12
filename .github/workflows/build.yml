@@ -38,9 +38,6 @@ jobs:
           swift --version
 
       # Regi.xcodeproj is generated from project.yml and is not in the repo.
-      # `settingPresets: none` in the spec means no build setting comes from
-      # XcodeGen itself, so an unpinned install can't silently shift compiler
-      # flags; project.yml's minimumXcodeGenVersion guards the lower bound.
       - name: Generate Xcode project
         run: |
           brew install xcodegen
