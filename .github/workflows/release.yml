@@ -95,17 +95,17 @@ jobs:
           echo "is_release=$IS_RELEASE" >> "$GITHUB_OUTPUT"
           echo "::notice::Build version $VERSION (release: $IS_RELEASE)"
 
-      # Key on KVMKit's manifest, matching build.yml and for the same reason:
-      # that manifest is the only place the pins live. The workspace
-      # Package.resolved this used to hash is gitignored — and now lives inside a
-      # generated project — so hashing it collapsed the key to a constant.
+      # Key on both files that hold remote pins (matching build.yml): KVMKit's
+      # Package.swift and project.yml (MCP SDK and SwiftTerm). The workspace
+      # Package.resolved is gitignored inside the generated project, so hashing
+      # it would collapse the key to a constant.
       - name: Cache SPM packages
         uses: actions/cache@v6
         with:
           path: |
             ~/Library/Developer/Xcode/DerivedData/**/SourcePackages/artifacts
             ~/Library/Developer/Xcode/DerivedData/**/SourcePackages/checkouts
-          key: ${{ runner.os }}-spm-${{ hashFiles('Packages/KVMKit/Package.swift') }}
+          key: ${{ runner.os }}-spm-${{ hashFiles('Packages/KVMKit/Package.swift', 'project.yml') }}
           restore-keys: |
             ${{ runner.os }}-spm-
 

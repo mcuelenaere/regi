@@ -2,11 +2,26 @@
   <img src="docs/logo.png" alt="Regi" width="120">
 </p>
 
-# Regi
+<h1 align="center">Regi</h1>
 
-[![Build](https://github.com/mcuelenaere/regi/actions/workflows/build.yml/badge.svg)](https://github.com/mcuelenaere/regi/actions/workflows/build.yml)
+<p align="center">
+  A native macOS client for <a href="https://jetkvm.com">JetKVM</a> and <a href="https://pikvm.org">PiKVM</a> hardware, plus any standalone VNC (RFB 3.8) server and Azure Virtual Desktop over RDP.
+</p>
 
-A native macOS client for [JetKVM](https://jetkvm.com) and [PiKVM](https://pikvm.org) hardware, plus any standalone VNC (RFB 3.8) server and Azure Virtual Desktop over RDP.
+<p align="center">
+  <a href="https://github.com/mcuelenaere/regi/releases/latest"><img src="https://img.shields.io/github/v/release/mcuelenaere/regi?label=release" alt="Latest release"></a>
+  <a href="https://github.com/mcuelenaere/regi/actions/workflows/build.yml"><img src="https://github.com/mcuelenaere/regi/actions/workflows/build.yml/badge.svg" alt="Build"></a>
+  <img src="https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white" alt="macOS 14+">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--or--later-blue" alt="AGPL-3.0-or-later"></a>
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#features">Features</a> ·
+  <a href="#backend-support">Backend support</a> ·
+  <a href="#mcp-server">MCP server</a> ·
+  <a href="#building-from-source">Build from source</a>
+</p>
 
 <p align="center">
   <img src="docs/screenshots/hero.jpg" alt="Regi hosts list and a connected session" width="820">
@@ -21,6 +36,8 @@ brew install --cask mcuelenaere/tap/regi
 Or download `Regi.dmg` from the [latest release](https://github.com/mcuelenaere/regi/releases/latest) and drag `Regi.app` into `/Applications`. A bare `Regi.zip` is on the same page.
 
 Releases are signed with a Developer ID and notarized by Apple, so they open without a Gatekeeper prompt. Regi needs macOS 14 (Sonoma) or later; see [Requirements](#requirements) for the device side, or [build it from source](#building-from-source).
+
+On first use, macOS prompts for **Local Network** access (Bonjour discovery of JetKVM and PiKVM devices on your LAN). **Accessibility** is only requested if you enable keyboard capture, which uses a `CGEventTap` to forward system shortcuts like ⌘Tab and ⌘Space.
 
 ## Why Regi
 
@@ -39,7 +56,8 @@ broker and WebSocket gateway) via a pure-Swift fork of [RDPKit](https://github.c
 - **Real keyboard capture.** System shortcuts (⌘Tab, ⌘Space, ⌘Q, ⌘H, Mission
   Control, function keys) go to the remote host via `CGEventTap`. Capture
   engages when the session window is frontmost and stops the moment you
-  switch apps.
+  switch apps. Pressing a key or clicking in the session window also wakes a
+  sleeping JetKVM host.
 - **mDNS / Bonjour discovery.** JetKVM (`_jetkvm._tcp`) and PiKVM
   (`_pikvm._tcp`) devices on your LAN appear in the host list on their own.
   VNC servers don't advertise themselves, so add those by host and port.
@@ -47,7 +65,8 @@ broker and WebSocket gateway) via a pure-Swift fork of [RDPKit](https://github.c
   stream and session state.
 - **Pointer lock.** An optional mode for FPS / CAD work that pins the cursor
   and sends raw relative motion, so the host cursor doesn't walk away from
-  yours on multi-monitor hosts.
+  yours on multi-monitor hosts. Hold ⌃⌥ for half a second to release the
+  pointer when keyboard capture is also on.
 - **Host terminal** *(JetKVM, RDP)*. With OS Services on a JetKVM host or
   `rdpty` running inside a Windows RDP session, ⌘T (or Terminal in the status
   bar) opens a panel under the video with shells on the host, as its logged-in
@@ -163,8 +182,9 @@ so you see everything the client does.
 | `list_hosts` | Lists your saved hosts and whether each has an open session |
 | `open_session` | Opens a host in a Regi window and connects. A password, certificate or Microsoft sign-in prompt is still yours to answer |
 | `close_session` | Closes the window, which disconnects |
-| `list_sessions` | Lists open sessions: state, framebuffer size, power actions, power LED, whether a script is running |
+| `list_sessions` | Lists open sessions: state, framebuffer size, power actions, power LED, clipboard / file-send / terminal availability, and whether a script is running |
 | `screenshot` | Returns the current frame as PNG or JPEG, at full resolution or scaled down |
+| `send_files` | Copies files from this Mac into the host's Downloads folder (JetKVM with OS Services); progress and cancel stay visible in the session window |
 | `power` | Runs one of the session's power actions |
 | `run_script` | Runs JavaScript against one session |
 
@@ -194,7 +214,8 @@ What a script can call:
 | `screen.snapshot()` | Attaches a JPEG to the reply, optionally with numbered marks on candidate elements. At most 3 per run |
 | `keys.press()`, `keys.type()` | Key chords, and text typed as US-layout keystrokes |
 | `pointer.click()`, `.move()`, `.drag()`, `.scroll()` | A target is text, a regex, an OCR line, an element, or `{x, y}` in framebuffer pixels |
-| `terminal.open()`, `.list()`, `.get()` | Shells on the host, in the session's terminal panel: `type()`, `press()`, `waitForText()`, `output()`, `text()`, `close()` (JetKVM with OS Services; off unless you allow it, see below) |
+| `clipboard.get()`, `.set()` | Reads and writes the host's text clipboard (VNC, RDP, or JetKVM with OS Services), without touching this Mac's pasteboard |
+| `terminal.open()`, `.list()`, `.get()` | Shells on the host, in the session's terminal panel: `type()`, `press()`, `waitForText()`, `output()`, `text()`, `close()` (JetKVM with OS Services, or RDP with `rdpty`; off unless you allow it, see below) |
 | `sleep()`, `log()` | Pause, and write to the log returned with the result |
 
 How a script runs:
@@ -257,11 +278,27 @@ open Regi.xcodeproj
 
 Hit ⌘R in Xcode.
 
+`project.yml` uses the release Developer ID team so local builds keep a stable
+code-signing identity across rebuilds (preserving Accessibility grants). When
+building from a fork, select your own team under Signing & Capabilities in
+Xcode, or build unsigned from the command line:
+
+```sh
+xcodebuild -project Regi.xcodeproj -scheme Regi -configuration Debug CODE_SIGNING_ALLOWED=NO build
+```
+
 `project.yml` is the source of truth for all three targets: `Regi`, the
 `regi-mcp` relay it bundles, and `RegiProbe`. Adding a source file needs no
 project edit: drop it in `App/`, `MCPBridge/` or `Probe/RegiProbe/` and run
 `xcodegen generate` again. Don't edit the `.xcodeproj` by hand; the next
 generate overwrites it.
+
+Repository layout:
+
+- `App/` — SwiftUI macOS app and in-app MCP server (`App/MCP/`).
+- `Packages/KVMKit/` — backend library (`KVMCore`, `KVMWebRTC`, `JetKVMKit`, `PiKVMKit`, `VNCKit`, `RDPBackendKit`).
+- `MCPBridge/` — bundled `regi-mcp` stdio relay.
+- `Probe/` & `Packages/ProbeKit/` — `RegiProbe` target-side input verification tool.
 
 ## About the name
 
@@ -278,7 +315,8 @@ distribute, or run as a network service, has to carry the same freedoms and
 come with its source.
 
 Bundled dependencies keep their own licenses: `stasel/WebRTC` (BSD-3-Clause
-plus the WebRTC patent grant), `apple/swift-protobuf` (Apache 2.0),
+plus the WebRTC patent grant), `migueldeicaza/SwiftTerm` (MIT),
+`apple/swift-protobuf` (Apache 2.0),
 `modelcontextprotocol/swift-sdk` (MIT, moving to Apache 2.0) — which brings
 in `apple/swift-log` and `apple/swift-system` (Apache 2.0) and
 `mattt/eventsource` (MIT) — and `steelbrain/RDPKit` via the
@@ -297,6 +335,10 @@ converted to Core ML by `Tools/ui-detector/convert.py`.
   documented HTTP / WebSocket / Janus interfaces.
 - [`stasel/WebRTC`](https://github.com/stasel/WebRTC) for the
   WebRTC.framework SwiftPM distribution.
+- [`migueldeicaza/SwiftTerm`](https://github.com/migueldeicaza/SwiftTerm) for
+  the host terminal emulator and view.
+- [`steelbrain/RDPKit`](https://github.com/steelbrain/RDPKit) for the
+  pure-Swift RDP implementation behind the RDP backend.
 - [`apple/swift-protobuf`](https://github.com/apple/swift-protobuf) for
   RegiProbe's telemetry wire format.
 - The [MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk) for
