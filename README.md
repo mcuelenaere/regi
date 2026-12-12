@@ -5,7 +5,7 @@
 <h1 align="center">Regi</h1>
 
 <p align="center">
-  A native macOS client for <a href="https://jetkvm.com">JetKVM</a> and <a href="https://pikvm.org">PiKVM</a> hardware, plus any standalone VNC (RFB 3.8) server and Azure Virtual Desktop over RDP.
+  A native macOS client for <a href="https://jetkvm.com">JetKVM</a> and <a href="https://pikvm.org">PiKVM</a> hardware, plus standalone VNC (RFB 3.8) and RDP servers.
 </p>
 
 <p align="center">
@@ -48,8 +48,8 @@ fixes this and a handful of other rough edges.
 
 It speaks each device's own protocol behind one UI: JetKVM's WebRTC +
 JSON-RPC + HID-RPC, PiKVM's Janus WebRTC video + `/api/ws` input, RFB 3.8
-over TCP for standalone VNC servers, and RDP (including Azure Virtual Desktop's
-broker and WebSocket gateway) via a pure-Swift fork of [RDPKit](https://github.com/steelbrain/RDPKit).
+over TCP for standalone VNC servers, and RDP (direct servers as well as
+Azure Virtual Desktop gateways) via [RDPKit](https://github.com/steelbrain/RDPKit).
 
 ## Features
 
@@ -132,20 +132,17 @@ Regi assumes you've configured the device there at least once.
 
 ### RDP
 
-Built for Azure Virtual Desktop desktops behind Microsoft Entra ID and direct
-Windows RDP servers, on top of
-[`mcuelenaere/RDPKit`](https://github.com/mcuelenaere/RDPKit) (a fork of
-[`steelbrain/RDPKit`](https://github.com/steelbrain/RDPKit) that adds the AVD
-orchestration broker, WebSocket gateway transport, redirect hook, and a fix
-for session-ID-0 logons).
+Direct Windows RDP servers and Azure Virtual Desktop gateways, built on
+[`steelbrain/RDPKit`](https://github.com/steelbrain/RDPKit).
 
-- **Adding a host.** Import the desktop's `.rdp` or `.rdpw` file and enter
-  the Windows user. Regi keeps the file and hands it to `RDPKitAVD`.
-- **Signing in.** The first Azure Virtual Desktop connection opens a Microsoft
-  sign-in window. Regi keeps the sign-in in your Keychain, so later
-  connections, including ones an MCP client opens, need no browser until
-  Microsoft makes you sign in again. The Windows password is asked for once
-  and kept in the Keychain, as for the other backends.
+- **Adding a host.** Import a `.rdp` or `.rdpw` connection file and enter
+  the Windows user.
+- **Signing in.** Your Windows password is asked for once and kept in the
+  Keychain, as for the other backends. For Azure Virtual Desktop connections
+  behind Microsoft Entra ID, the first connection opens a Microsoft sign-in
+  window and keeps the token in your Keychain so later connections (including
+  ones an MCP client opens) need no browser until Microsoft requires
+  re-authentication.
 - **Display and typing.** The desktop starts at the window's size and resizes
   dynamically as you resize the Regi window (via RDP Display Control), with
   remote pointer shapes rendered natively. Keys go as scancodes, so Windows
@@ -251,7 +248,8 @@ How a script runs:
 
 - macOS 14 (Sonoma) or later.
 - Something to connect to: a JetKVM (the Mini included) or PiKVM device on
-  the network, any reachable VNC server, or an Azure Virtual Desktop desktop.
+  the network, or any reachable VNC or RDP server (including Azure Virtual
+  Desktop).
 - **JetKVM over HTTPS**: firmware that produces RFC 5280-compliant
   certificate serial numbers, which recent firmware does. Older firmware
   still works over plain HTTP.
@@ -319,10 +317,9 @@ plus the WebRTC patent grant), `migueldeicaza/SwiftTerm` (MIT),
 `apple/swift-protobuf` (Apache 2.0),
 `modelcontextprotocol/swift-sdk` (MIT, moving to Apache 2.0) — which brings
 in `apple/swift-log` and `apple/swift-system` (Apache 2.0) and
-`mattt/eventsource` (MIT) — and `steelbrain/RDPKit` via the
-`mcuelenaere/RDPKit` fork (MIT), which brings in `apple/swift-nio`,
-`apple/swift-nio-ssl`, `apple/swift-collections` and `apple/swift-atomics`
-(Apache 2.0). All are AGPLv3-compatible; [NOTICE](NOTICE) has
+`mattt/eventsource` (MIT) — and `steelbrain/RDPKit` (MIT), which brings in
+`apple/swift-nio`, `apple/swift-nio-ssl`, `apple/swift-collections` and
+`apple/swift-atomics` (Apache 2.0). All are AGPLv3-compatible; [NOTICE](NOTICE) has
 the full list. The UI element detector is Microsoft OmniParser's
 `icon_detect` model (AGPL-3.0, `App/MCP/UIElementDetector.LICENSE`),
 converted to Core ML by `Tools/ui-detector/convert.py`.
