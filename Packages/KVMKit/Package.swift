@@ -26,11 +26,11 @@ let package = Package(
         // no plugin but compiles a Metal shader, which needs Xcode's
         // separately downloaded Metal toolchain.
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.6"),
-        // Pure-Swift RDP library; forked from steelbrain/RDPKit
-        // (branch feat/custom-dynamic-channels, on top of steelbrain/add-avd-support)
-        // to add AVD gateway brokering, WebSocket transport, onServerRedirection
-        // hook, session-0 fix, and custom dynamic virtual channels (for rdpty::v1).
-        .package(url: "https://github.com/mcuelenaere/RDPKit", revision: "525d424e0a09319c241ee4848e50ed09e1ca8b2a"),
+        // Pure-Swift RDP library: steelbrain/RDPKit main (AVD, WebSocket
+        // transport and onServerRedirection are upstream) plus one fork commit
+        // adding custom dynamic virtual channels (for rdpty::v1), pending
+        // upstream as steelbrain/RDPKit#19. Switch to steelbrain/RDPKit once it lands.
+        .package(url: "https://github.com/mcuelenaere/RDPKit", revision: "d98536febf8615adfd2d69f6734e92bb59fec553"),
     ],
     targets: [
         // Shared abstraction with zero external dependencies: the KVMBackend
