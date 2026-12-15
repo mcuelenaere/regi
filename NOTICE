@@ -61,11 +61,9 @@ licenses:
     MIT License. Copyright 2025 Mattt (https://mat.tt).
     https://github.com/mattt/eventsource
 
-  steelbrain/RDPKit (via the mcuelenaere/RDPKit fork, adding Azure Virtual
-  Desktop gateway brokering and WebSocket transport)
+  steelbrain/RDPKit
     MIT License.
     https://github.com/steelbrain/RDPKit
-    https://github.com/mcuelenaere/RDPKit
 
   apple/swift-nio, apple/swift-nio-ssl, apple/swift-collections,
   apple/swift-atomics (linked by RDPKit)
