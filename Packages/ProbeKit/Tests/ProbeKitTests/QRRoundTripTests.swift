@@ -31,9 +31,7 @@ final class QRRoundTripTests: XCTestCase {
         try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
         let obs = try XCTUnwrap(request.results?.first, "Vision found no QR code")
 
-        guard #available(macOS 15.0, *), let raw = obs.payloadData else {
-            throw XCTSkip("payloadData needs macOS 15+; the probe reports which path it used")
-        }
+        let raw = try XCTUnwrap(obs.payloadData, "Vision returned no payloadData")
         return try XCTUnwrap(QRBitstream.bytePayload(from: raw),
                              "bit-stream unwrap failed — payloadData is not the payload")
     }

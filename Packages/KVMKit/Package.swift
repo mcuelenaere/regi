@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "KVMKit",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS("15.0")],
     products: [
         // One umbrella library. The App links `KVMKit`, which re-exports
         // `KVMCore` and the backend modules (see Exports.swift).

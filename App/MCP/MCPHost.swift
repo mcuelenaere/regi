@@ -240,19 +240,22 @@ final class MCPHost {
 
     private func accept(_ nwConnection: NWConnection) {
         let id = UUID()
+        // The admission check runs for `initialize`, so it sees the client's
+        // name; it lets every request through.
         let server = Server(name: "Regi", version: Self.version, instructions: MCPTools.instructions,
-                            capabilities: .init(tools: .init(listChanged: false)))
+                            capabilities: .init(tools: .init(listChanged: false)),
+                            admissionCheck: { context in
+                                guard let info = context.clientInfo else { return }
+                                await MainActor.run { MCPHost.shared.connections[id]?.name = "\(info.name) \(info.version)" }
+                            })
         connections[id] = Connection(id: id, name: "client", server: server)
 
-        let transport = NetworkTransport(connection: nwConnection, heartbeatConfig: .disabled,
-                                         reconnectionConfig: .disabled)
+        let transport = NetworkTransport(connection: nwConnection)
         Task {
             await MCPTools.install(on: server, connection: id)
             do {
-                try await server.start(transport: transport) { info, _ in
-                    await MainActor.run { MCPHost.shared.connections[id]?.name = "\(info.name) \(info.version)" }
-                }
-                await server.waitUntilCompleted()
+                try await server.start(transport: transport)
+                try await server.waitUntilFinished()
             } catch {
                 log.error("MCP client failed: \(error, privacy: .public)")
             }

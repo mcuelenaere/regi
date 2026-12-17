@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "regi-e2e",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS("15.0")],
     products: [
         .executable(name: "regi-e2e", targets: ["regi-e2e"]),
         .library(name: "RegiE2ECore", targets: ["RegiE2ECore"]),

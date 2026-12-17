@@ -20,10 +20,10 @@ enum MCPTools {
         """
 
     nonisolated static func install(on server: Server, connection: UUID) async {
-        _ = await server.withMethodHandler(ListTools.self) { _ in
+        await server.setHandler(for: ListTools.self) { _, _ in
             await MainActor.run { ListTools.Result(tools: definitions) }
         }
-        _ = await server.withMethodHandler(CallTool.self) { params in
+        await server.setHandler(for: CallTool.self) { params, _ in
             await call(params, connection: connection)
         }
     }
@@ -369,7 +369,7 @@ enum MCPTools {
     }
 
     static func imageContent(_ data: Data, mimeType: String = "image/jpeg") -> Tool.Content {
-        .image(data: data.base64EncodedString(), mimeType: mimeType, annotations: nil, _meta: nil)
+        .image(data, mimeType: mimeType)
     }
 
     /// What is on screen now, as text lines, for a failed script's report.
@@ -465,7 +465,7 @@ enum MCPTools {
     // MARK: - Output
 
     static func textContent(_ string: String) -> Tool.Content {
-        .text(text: string, annotations: nil, _meta: nil)
+        .text(string)
     }
 
     static func json(_ value: Value) -> Tool.Content {
