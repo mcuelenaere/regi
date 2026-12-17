@@ -11,7 +11,7 @@
 <p align="center">
   <a href="https://github.com/mcuelenaere/regi/releases/latest"><img src="https://img.shields.io/github/v/release/mcuelenaere/regi?label=release" alt="Latest release"></a>
   <a href="https://github.com/mcuelenaere/regi/actions/workflows/build.yml"><img src="https://github.com/mcuelenaere/regi/actions/workflows/build.yml/badge.svg" alt="Build"></a>
-  <img src="https://img.shields.io/badge/macOS-14%2B-000000?logo=apple&logoColor=white" alt="macOS 14+">
+  <img src="https://img.shields.io/badge/macOS-15%2B-000000?logo=apple&logoColor=white" alt="macOS 15+">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0--or--later-blue" alt="AGPL-3.0-or-later"></a>
 </p>
 
@@ -35,7 +35,7 @@ brew install --cask mcuelenaere/tap/regi
 
 Or download `Regi.dmg` from the [latest release](https://github.com/mcuelenaere/regi/releases/latest) and drag `Regi.app` into `/Applications`. A bare `Regi.zip` is on the same page.
 
-Releases are signed with a Developer ID and notarized by Apple, so they open without a Gatekeeper prompt. Regi needs macOS 14 (Sonoma) or later; see [Requirements](#requirements) for the device side, or [build it from source](#building-from-source).
+Releases are signed with a Developer ID and notarized by Apple, so they open without a Gatekeeper prompt. Regi needs macOS 15 (Sequoia) or later; see [Requirements](#requirements) for the device side, or [build it from source](#building-from-source).
 
 On first use, macOS prompts for **Local Network** access (Bonjour discovery of JetKVM and PiKVM devices on your LAN). **Accessibility** is only requested if you enable keyboard capture, which uses a `CGEventTap` to forward system shortcuts like ⌘Tab and ⌘Space.
 
@@ -246,7 +246,7 @@ How a script runs:
 
 ## Requirements
 
-- macOS 14 (Sonoma) or later.
+- macOS 15 (Sequoia) or later.
 - Something to connect to: a JetKVM (the Mini included) or PiKVM device on
   the network, or any reachable VNC or RDP server (including Azure Virtual
   Desktop).

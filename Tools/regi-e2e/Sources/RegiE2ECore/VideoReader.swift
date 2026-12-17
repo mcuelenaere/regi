@@ -166,7 +166,7 @@ public final class VideoReader {
         }
         guard let obs = request.results?.first else { throw ReadError.noQRFound }
 
-        guard #available(macOS 15.0, *), let raw = obs.payloadData else {
+        guard let raw = obs.payloadData else {
             throw ReadError.payloadUnavailable
         }
         // payloadData is the raw QR bit stream -- mode indicator and
