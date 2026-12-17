@@ -65,6 +65,9 @@ public final class Session {
     public var usbState: String? { jetKVM?.usbState }
     /// The JetKVM's firmware version, from signaling.
     public var firmwareVersion: String? { jetKVM?.deviceMetadata?.deviceVersion }
+    /// The JetKVM's hardware id from `/device`, once authenticated. The
+    /// same value it advertises as its mDNS `id`.
+    public var deviceID: String? { jetKVM?.device?.deviceID }
     public var streamQualityFactor: Double? { jetKVM?.streamQualityFactor }
     public var failsafe: FailsafeModeNotification? { jetKVM?.failsafe }
     public var canWakeHost: Bool {

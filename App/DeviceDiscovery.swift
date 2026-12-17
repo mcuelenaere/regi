@@ -180,7 +180,9 @@ extension DeviceDiscovery: NetServiceDelegate {
         let isSetup: Bool
         switch kind {
         case .jetKVM:
-            deviceID = txt["id"]
+            // "unknown_device_id" is firmware's placeholder when it can't
+            // read its serial; shared by every such device, so no identity.
+            deviceID = txt["id"].flatMap { $0 == "unknown_device_id" ? nil : $0 }
             version = txt["version"]
             isSetup = (txt["setup"] ?? "true") != "false"
         case .piKVM:
