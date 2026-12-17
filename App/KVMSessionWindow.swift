@@ -49,6 +49,7 @@ struct KVMSessionWindow: View {
     private static let pauseDebounce: Duration = .seconds(1)
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(TrustedHostStore.self) private var trustStore
+    @Environment(HostStore.self) private var hostStore
 
     init(sessionID: KVMSessionWindowID) {
         self.sessionID = sessionID
@@ -113,6 +114,11 @@ struct KVMSessionWindow: View {
                 )
             }
             await connect()
+        }
+        // Learn the device's hardware id for the saved entry, so the
+        // Hosts list can hide its mDNS twin. See HostStore.recordDeviceID.
+        .onChange(of: session.deviceID) { _, deviceID in
+            if let deviceID { hostStore.recordDeviceID(deviceID, forHost: sessionID.host) }
         }
         .onChange(of: clipboardSyncEnabled) { _, newValue in
             textClipboardSync?.setEnabled(newValue)

@@ -366,6 +366,7 @@ struct RegiApp: App {
                     // applies to every future window for the same host
                     // (saved or mDNS-discovered).
                     .environment(trustStore)
+                    .environment(hostStore)
                     // 16:9 video at minWidth=800 wants ~525pt of
                     // video height (plus toolbar / status strip).
                     // The previous minHeight=600 floored the shrink-

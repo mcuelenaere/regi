@@ -21,6 +21,11 @@ struct SavedHost: Codable, Identifiable, Hashable {
     /// RDP only: the text of the imported .rdp file, which the backend
     /// connects with. `host` and `port` are its `full address`, for display.
     var rdpFile: String?
+    /// Hardware identity: a JetKVM's `deviceId` (also its mDNS `id`), a
+    /// PiKVM's mDNS `serial`. Lets HostsView hide the mDNS entry for a
+    /// device saved under another name (`.home`, Tailscale). Learned on
+    /// save-from-discovery and on every JetKVM connect; nil until then.
+    var deviceID: String?
 
     init(
         id: UUID = UUID(),
@@ -30,7 +35,8 @@ struct SavedHost: Codable, Identifiable, Hashable {
         useTLS: Bool = false,
         kind: DeviceKind = .jetKVM,
         username: String = "admin",
-        rdpFile: String? = nil
+        rdpFile: String? = nil,
+        deviceID: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -40,6 +46,7 @@ struct SavedHost: Codable, Identifiable, Hashable {
         self.kind = kind
         self.username = username
         self.rdpFile = rdpFile
+        self.deviceID = deviceID
     }
 
     // Custom decode so entries persisted before PiKVM support (no
@@ -54,6 +61,7 @@ struct SavedHost: Codable, Identifiable, Hashable {
         kind = try c.decodeIfPresent(DeviceKind.self, forKey: .kind) ?? .jetKVM
         username = try c.decodeIfPresent(String.self, forKey: .username) ?? "admin"
         rdpFile = try c.decodeIfPresent(String.self, forKey: .rdpFile)
+        deviceID = try c.decodeIfPresent(String.self, forKey: .deviceID)
     }
 
     /// What to show in the list. Falls back to the host string when

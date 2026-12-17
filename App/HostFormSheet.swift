@@ -257,7 +257,8 @@ struct HostFormSheet: View {
         // VNC encryption is the explicit VeNCrypt/TLS toggle; other kinds take
         // TLS from the parsed scheme.
         let useTLS = kind == .vnc ? vncTLS : parsed.useTLS
-        let existingID: UUID? = { if case .edit(let e) = mode { return e.id } else { return nil } }()
+        let existing: SavedHost? = { if case .edit(let e) = mode { return e } else { return nil } }()
+        let existingID = existing?.id
         let saved = SavedHost(
             id: existingID ?? UUID(),
             name: trimmedName,
@@ -266,7 +267,9 @@ struct HostFormSheet: View {
             useTLS: useTLS,
             kind: kind,
             username: resolvedUser,
-            rdpFile: kind == .rdp ? rdpFile : nil
+            rdpFile: kind == .rdp ? rdpFile : nil,
+            // Re-pointed at another address: the id is re-learned on connect.
+            deviceID: existing?.host == parsed.host ? existing?.deviceID : nil
         )
         onSave(saved)
         dismiss()

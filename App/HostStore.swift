@@ -62,6 +62,21 @@ final class HostStore {
         persist()
     }
 
+    /// Remember the hardware id a connection to `host` reported, on every
+    /// saved entry for that host, so HostsView can dedupe it against mDNS.
+    /// Overwrites a stale id (the entry was re-pointed at another device).
+    func recordDeviceID(_ deviceID: String, forHost host: String) {
+        // JetKVM's placeholder when it can't read its serial: not an identity.
+        guard deviceID != "unknown_device_id" else { return }
+        var changed = false
+        for i in hosts.indices
+        where hosts[i].host.caseInsensitiveCompare(host) == .orderedSame && hosts[i].deviceID != deviceID {
+            hosts[i].deviceID = deviceID
+            changed = true
+        }
+        if changed { persist() }
+    }
+
     func find(id: SavedHost.ID) -> SavedHost? {
         hosts.first(where: { $0.id == id })
     }

@@ -41,18 +41,21 @@ struct HostsView: View {
     @State private var hostPendingDelete: SavedHost?
 
     private var entries: [HostListEntry] {
-        var result: [HostListEntry] = []
-        let savedHostnames = Set(store.hosts.map { $0.host.lowercased() })
-        for saved in store.hosts {
-            result.append(.saved(saved))
-        }
-        for discovered in discovery.hosts {
-            // Dedupe: when the user has already saved the same
-            // hostname, the saved entry wins (keeps their nickname).
-            if savedHostnames.contains(discovered.host.lowercased()) { continue }
+        var result: [HostListEntry] = store.hosts.map { .saved($0) }
+        let saved = Set(store.hosts.flatMap(\.identityKeys))
+        for discovered in discovery.hosts where saved.isDisjoint(with: discovered.identityKeys) {
+            // Not saved under any name: list it. Otherwise the saved
+            // entry wins (keeps the user's nickname) and gets the badge.
             result.append(.discovered(discovered))
         }
         return result
+    }
+
+    /// Identity keys of every device currently advertising over mDNS.
+    /// A saved row matching one is on the local network: it gets the
+    /// discovered row's badge, since that row is hidden.
+    private var onLANKeys: Set<String> {
+        Set(discovery.hosts.flatMap(\.identityKeys))
     }
 
     /// The currently-selected entry (saved or discovered), or nil.
@@ -178,7 +181,7 @@ struct HostsView: View {
             HostRow(
                 displayName: host.displayName,
                 urlString: host.urlString,
-                kind: .saved,
+                kind: onLANKeys.isDisjoint(with: host.identityKeys) ? .saved : .savedOnLAN,
                 deviceKind: host.kind
             )
             .tag(entry.id)
@@ -276,7 +279,7 @@ struct HostsView: View {
     }
 
     /// Promote a discovered (mDNS) host to a saved one. Future merges
-    /// dedupe the discovered entry by hostname — the saved one wins and
+    /// dedupe the discovered entry by device id / hostname — the saved one wins and
     /// keeps the user's now-editable nickname — so move the selection to
     /// it so the user sees their saved entry picked.
     private func save(_ host: DiscoveredHost) {
@@ -285,7 +288,8 @@ struct HostsView: View {
             host: host.host,
             port: host.port,
             useTLS: host.useTLS,
-            kind: host.kind
+            kind: host.kind,
+            deviceID: host.deviceID
         )
         store.add(saved)
         selection = HostListEntry.saved(saved).id
@@ -316,7 +320,24 @@ enum HostListEntry: Identifiable, Hashable {
 /// Visual marker for HostRow — distinguishes saved vs auto-detected.
 private enum HostRowKind: Equatable {
     case saved
+    /// Saved, and the same device is advertising over mDNS right now.
+    case savedOnLAN
     case discovered
+}
+
+/// What HostsView dedupes saved and discovered entries on: the device's
+/// hardware id when known, else its hostname. Either matching is a match,
+/// so a saved `jetkvm-x.local` without an id still hides its mDNS twin.
+private extension SavedHost {
+    var identityKeys: [String] {
+        ["host:" + host.lowercased()] + (deviceID.map { ["id:\($0)"] } ?? [])
+    }
+}
+
+private extension DiscoveredHost {
+    var identityKeys: [String] {
+        ["host:" + host.lowercased()] + (deviceID.map { ["id:\($0)"] } ?? [])
+    }
 }
 
 private struct HostRow: View {
@@ -350,9 +371,9 @@ private struct HostRow: View {
 
 /// Icon for a host row. The `display` glyph represents the screen-over-
 /// IP device (both families); the device family is conveyed as text in
-/// the row subtitle, not here. Discovered hosts (always JetKVM, via
-/// `_jetkvm._tcp`) get the same glyph with a small
-/// `dot.radiowaves.left.and.right` "broadcasting" badge in the
+/// the row subtitle, not here. Discovered hosts, and saved hosts whose
+/// device is advertising over mDNS right now, get the same glyph with a
+/// small `dot.radiowaves.left.and.right` "broadcasting" badge in the
 /// bottom-right. Both flip to white on selection — see SelectionTintedIcon.
 private struct HostRowIcon: View {
     let kind: HostRowKind
@@ -360,7 +381,7 @@ private struct HostRowIcon: View {
     var body: some View {
         ZStack(alignment: .topTrailing) {
             SelectionTintedIcon(systemName: "display", unselected: Color.secondary)
-            if kind == .discovered {
+            if kind != .saved {
                 SelectionTintedIcon(
                     systemName: "dot.radiowaves.left.and.right",
                     font: .system(size: 10, weight: .bold),
