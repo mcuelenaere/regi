@@ -23,7 +23,7 @@ packages:
   # workspace's Package.resolved is gitignored, so a range would float.
   MCP:
     url: https://github.com/modelcontextprotocol/swift-sdk
-    exactVersion: 0.12.1
+    exactVersion: 1.0.0
   # The host terminal's emulator and view (App/TerminalPanel.swift). The
   # same pin as Packages/KVMKit, which reads its text headlessly.
   SwiftTerm:
