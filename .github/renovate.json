@@ -3,7 +3,39 @@
   "extends": [
     "config:recommended"
   ],
+  "timezone": "Europe/Brussels",
+  "schedule": [
+    "before 6am on Monday"
+  ],
+  "minimumReleaseAge": "3 days",
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "schedule": [
+      "at any time"
+    ],
+    "minimumReleaseAge": null
+  },
+  "lockFileMaintenance": {
+    "enabled": true,
+    "schedule": [
+      "before 6am on Monday"
+    ]
+  },
+  "prConcurrentLimit": 10,
+  "automerge": false,
   "packageRules": [
+    {
+      "description": "Group weekly non-major Swift and XcodeGen updates; keep majors separate for individual review.",
+      "matchManagers": ["swift", "xcodegen"],
+      "matchUpdateTypes": ["minor", "patch"],
+      "groupName": "swift non-major"
+    },
+    {
+      "description": "Group weekly non-major GitHub Actions updates; keep majors separate for individual review.",
+      "matchManagers": ["github-actions"],
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "groupName": "github-actions non-major"
+    },
     {
       "description": "SwiftTerm is pinned twice (Packages/KVMKit/Package.swift and project.yml) and both must match, so bump them in one PR. Its build plugin is trusted in CI by commit, so the PR also needs the new commit in .github/swiftpm-trusted-plugins.json.",
       "matchDepNames": ["migueldeicaza/SwiftTerm", "SwiftTerm"],
